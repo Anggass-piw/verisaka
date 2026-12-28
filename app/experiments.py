@@ -62,8 +62,10 @@ def _full_scan(rows: list[dict[str, Any]]) -> str:
     return last
 
 
-def latency_experiment(max_n: int = 100_000) -> dict[str, Any]:
+def latency_experiment(max_n: int = 100_000, fresh: bool = False) -> dict[str, Any]:
     max_n = max(500, min(150_000, int(max_n)))
+    if fresh:
+        _LATENCY_CACHE.pop(max_n, None)
     if max_n in _LATENCY_CACHE:
         return _LATENCY_CACHE[max_n]
     points: list[dict[str, Any]] = []

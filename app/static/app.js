@@ -30,7 +30,7 @@
   const state = {
     overview: null,
     activeTab: 'audit',
-    tx: { page: 1, risk: 'all', search: '', category: '', data: null, loading: false, expanded: null, seq: 0 },
+    tx: { page: 1, risk: 'all', search: '', category: '', sort: 'ledger', pageSize: PAGE_SIZE, data: null, loading: false, expanded: null, seq: 0 },
     proof: null,
     proofLoading: false,
     proofError: null,
@@ -127,6 +127,27 @@
     return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), wait); };
   }
   function pctClass(p) { return p >= 0.75 ? 'bad' : p >= 0.5 ? 'warn' : 'ok'; }
+
+  /* Scroll-triggered chart reveals: charts draw themselves when they enter the viewport. */
+  const revealObserver = (typeof IntersectionObserver !== 'undefined')
+    ? new IntersectionObserver((entries, observer) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('in-view');
+          observer.unobserve(entry.target);
+        });
+      }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' })
+    : null;
+
+  function observeCharts(root = document) {
+    const targets = $$('.chart-reveal:not(.in-view)', root);
+    if (!targets.length) return;
+    if (!revealObserver) {
+      targets.forEach((el) => el.classList.add('in-view'));
+      return;
+    }
+    targets.forEach((el) => revealObserver.observe(el));
+  }
 
   async function api(path, options = {}) {
     const opts = { ...options, headers: { ...(options.headers || {}) } };
@@ -238,6 +259,9 @@
         prefillTamperedIntoVerifier();
       }
     }
+    const tip = $('#chartTooltip');
+    if (tip) tip.hidden = true;
+    requestAnimationFrame(() => observeCharts($('#tab-' + tab)));
   }
 
   /* ------------------------------------------------------------------------
@@ -274,7 +298,10 @@
          <div class="anchor-row"><span>Status</span><strong>Perlu pemulihan</strong></div>`;
     el.innerHTML = `
       <div class="anchor-top"><span class="dot"></span>${ok ? 'Ledger Utuh' : 'Tampering Terdeteksi'}<small>${ok ? 'Anchored' : 'Alert'}</small></div>
-      <div class="anchor-label">${ok ? 'Merkle Root' : 'Anchor Root'}</div>
+      <div class="anchor-label-row">
+        <div class="anchor-label">${ok ? 'Merkle Root' : 'Anchor Root'}</div>
+        <button type="button" class="copy-mini anchor-copy" data-copy-root aria-label="Salin Merkle Root">${icon('copy')} Salin</button>
+      </div>
       <div class="anchor-hash">${esc(anchor.root || '—')}</div>
       <div class="anchor-rows">${rows}</div>
       <button type="button" class="anchor-link" data-goto="merkle">${ok ? 'Buka Merkle Inspector' : 'Lihat temuan di Inspector'} ${icon('arrow-right')}</button>`;
@@ -350,14 +377,16 @@
   function benfordBarsHTML(digits, top, series = 'single') {
     const grid = Array.from({ length: 5 }, () => '<i></i>').join('');
     const labels = [top, top * 0.75, top * 0.5, top * 0.25, 0];
-    const bars = digits.map((d) => {
+    const bars = digits.map((d, i) => {
       const h = (v) => `${Math.max(0, Math.min(100, (Number(v) / top) * 100)).toFixed(2)}%`;
       if (series === 'single') {
-        return `<div class="bf-group" title="Digit ${d.digit}: aktual ${fmtDec(d.observed_pct, 1)}% · Benford ${fmtDec(d.expected_pct, 1)}%">
+        const rows = [`Observasi|${fmtDec(d.observed_pct, 1)}%`, `Ekspektasi Benford|${fmtDec(d.expected_pct, 1)}%`].join('||');
+        return `<div class="bf-group" style="--d:${i}" data-tip-title="Digit ${d.digit}" data-tip-rows="${esc(rows)}" role="img" aria-label="Digit ${d.digit}: aktual ${fmtDec(d.observed_pct, 1)} persen, Benford ${fmtDec(d.expected_pct, 1)} persen">
           <div class="bf-pair"><span class="bf-bar observed" style="height:${h(d.observed_pct)}"></span><span class="bf-bar expected" style="height:${h(d.expected_pct)}"></span></div>
           <span class="bf-digit">${d.digit}</span></div>`;
       }
-      return `<div class="bf-group" title="Digit ${d.digit}: normal ${fmtDec(d.normal_pct || 0, 1)}% · manipulasi ${fmtDec(d.manip_pct || 0, 1)}% · Benford ${fmtDec(d.expected_pct, 1)}%">
+      const rows = [`Normal|${fmtDec(d.normal_pct || 0, 1)}%`, `Manipulasi|${fmtDec(d.manip_pct || 0, 1)}%`, `Ekspektasi Benford|${fmtDec(d.expected_pct, 1)}%`].join('||');
+      return `<div class="bf-group" style="--d:${i}" data-tip-title="Digit ${d.digit}" data-tip-rows="${esc(rows)}" role="img" aria-label="Digit ${d.digit}: normal ${fmtDec(d.normal_pct || 0, 1)} persen, manipulasi ${fmtDec(d.manip_pct || 0, 1)} persen, Benford ${fmtDec(d.expected_pct, 1)} persen">
         <div class="bf-pair three"><span class="bf-bar normal" style="height:${h(d.normal_pct || 0)}"></span><span class="bf-bar manip" style="height:${h(d.manip_pct || 0)}"></span><span class="bf-bar expected" style="height:${h(d.expected_pct)}"></span></div>
         <span class="bf-digit">${d.digit}</span></div>`;
     }).join('');
@@ -379,9 +408,10 @@
         <div><h3>Distribusi Digit Pertama</h3><p>Hukum Benford: digit 1 muncul ±30,1%, makin besar digit makin jarang. Penyimpangan ekstrem bisa menandakan data yang direkayasa.</p></div>
         <div class="panel-tags"><span class="pill ${b.conforms ? 'ok' : 'bad'}">${icon(b.conforms ? 'check' : 'alert')}${b.conforms ? 'Konform' : 'Menyimpang'}</span><span class="pill neutral">χ² = ${fmtDec(b.chi_square, 2)}</span></div>
       </div>
-      <div class="bf-chart">${benfordBarsHTML(b.digits, top, 'single')}</div>
+      <div class="bf-chart chart-reveal">${benfordBarsHTML(b.digits, top, 'single')}</div>
       <div class="bf-legend"><span><i class="bf-swatch observed"></i>Observasi (${fmtNum(b.n)} nominal)</span><span><i class="bf-swatch expected"></i>Ekspektasi Benford</span></div>
       <div class="bf-foot"><strong>p-value = ${fmtP(b.p_value)}</strong> (α = 0,05) · χ² = ${fmtDec(b.chi_square, 2)} dengan df = ${b.dof || 8}. ${b.conforms ? 'Digit awal data masih konsisten dengan pola alami.' : 'Distribusi digit awal menyimpang dari pola alami — perbesar sampel atau periksa pola mark-up.'}</div>`;
+    observeCharts(el);
   }
 
   function renderRiskPanel(ov) {
@@ -390,7 +420,7 @@
     const total = breakdown.reduce((s, r) => s + r.count, 0);
     const flagged = breakdown.filter((r) => r.level !== 'Rendah').reduce((s, r) => s + r.count, 0);
     const flaggedPct = total ? (flagged / total) * 100 : 0;
-    const colors = { Kritis: '#B84A42', Sedang: '#D9A24A', Rendah: '#2A8264' };
+    const colors = { Kritis: '#D9574D', Sedang: '#E0A33C', Rendah: '#159B78' };
     const subs = { Kritis: 'Skor ≥ 75', Sedang: 'Skor 50–74', Rendah: 'Skor < 50' };
     const r = 58;
     const circ = 2 * Math.PI * r;
@@ -398,30 +428,33 @@
     const segs = breakdown.map((item) => {
       if (!item.count) return '';
       const len = (item.count / total) * circ;
-      const seg = `<circle class="donut-seg" cx="86" cy="86" r="${r}" stroke="${colors[item.level]}" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-acc).toFixed(2)}"/>`;
+      const seg = `<circle class="donut-seg" cx="86" cy="86" r="${r}" stroke="${colors[item.level]}" stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}" stroke-dashoffset="${(-acc).toFixed(2)}"><title>${esc(item.level)}: ${fmtNum(item.count)} record (${fmtDec(item.percentage, 1)}%)</title></circle>`;
       acc += len;
       return seg;
     }).join('');
-    const legend = breakdown.map((item) => `
-      <div class="risk-legend-row">
+    const legend = breakdown.map((item, i) => `
+      <div class="risk-legend-row" style="--d:${i}">
         <span class="rdot" style="background:${colors[item.level]}"></span>
         <span class="rname">${esc(item.level)}<small>${subs[item.level]} · ${fmtRpShort(item.amount)}</small></span>
         <span class="rval">${fmtNum(item.count)}<small>${fmtDec(item.percentage, 1)}%</small></span>
       </div>`).join('');
     const cats = ov.categories || [];
     const maxAmt = Math.max(...cats.map((c) => c.amount), 1);
-    const catRows = cats.map((c) => `
-      <div class="cat-row">
-        <span class="cat-name" title="${esc(c.category)}">${esc(c.category)}</span>
+    const catRows = cats.map((c, i) => {
+      const tipRows = [`Nilai|${fmtRpShort(c.amount)}`, `Record|${fmtNum(c.count)}`, `Ditandai AI|${fmtNum(c.flagged || 0)}`].join('||');
+      return `
+      <div class="cat-row" style="--d:${i}" data-tip-title="${esc(c.category)}" data-tip-rows="${esc(tipRows)}">
+        <span class="cat-name">${esc(c.category)}</span>
         <span class="cat-val">${esc(fmtRpShort(c.amount))}${c.flagged ? `<b>${fmtNum(c.flagged)} tanda</b>` : ''}</span>
         <div class="cat-track"><span style="width:${Math.max(2, (c.amount / maxAmt) * 100).toFixed(1)}%"></span></div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
     el.innerHTML = `
       <div class="panel-title-row">
         <div><h3>Komposisi Risiko</h3><p>Gabungan sinyal Benford, Isolation Forest, dan aturan audit untuk setiap record.</p></div>
         <div class="panel-tags"><span class="pill ${flagged ? 'gold' : 'ok'}">${fmtNum(flagged)} ditandai</span></div>
       </div>
-      <div class="risk-body">
+      <div class="risk-body chart-reveal">
         <div class="donut-wrap">
           <svg viewBox="0 0 172 172" role="img" aria-label="Komposisi risiko: ${fmtDec(flaggedPct, 1)} persen ditandai">
             <circle class="donut-bg" cx="86" cy="86" r="${r}"/>${segs}
@@ -430,10 +463,11 @@
         </div>
         <div class="risk-legend">${legend}</div>
       </div>
-      <div class="cat-block">
+      <div class="cat-block chart-reveal">
         <div class="cat-title"><strong>Distribusi per kategori</strong><span>nilai · jumlah record ditandai</span></div>
         <div class="cat-list">${catRows}</div>
       </div>`;
+    observeCharts(el);
   }
 
   function renderFilterOptions(ov) {
@@ -488,7 +522,8 @@
     const seq = ++state.tx.seq;
     state.tx.loading = true;
     const params = new URLSearchParams({
-      page: String(state.tx.page), page_size: String(PAGE_SIZE), risk: state.tx.risk, search: state.tx.search, category: state.tx.category,
+      page: String(state.tx.page), page_size: String(state.tx.pageSize), risk: state.tx.risk, search: state.tx.search,
+      category: state.tx.category, sort: state.tx.sort,
     });
     $('#txBody').classList.add('is-fetching');
     try {
@@ -554,6 +589,8 @@
     tbody.classList.remove('is-fetching');
     if (!data) return;
     const activeFilter = state.tx.risk !== 'all' || state.tx.category || state.tx.search;
+    const clearBtn = $('#clearFiltersBtn');
+    if (clearBtn) clearBtn.hidden = !activeFilter;
     $('#tableSubtitle').textContent = activeFilter
       ? `${fmtNum(data.total)} transaksi cocok dengan filter aktif · klik baris untuk melihat alasan lengkap`
       : `Seluruh transaksi beserta skor dan alasan dari AI Watchdog · klik baris untuk detail`;
@@ -597,6 +634,35 @@
   function toggleTxRow(id) {
     state.tx.expanded = state.tx.expanded === id ? null : id;
     renderTransactions();
+  }
+
+  function clearTxFilters() {
+    state.tx.risk = 'all';
+    state.tx.category = '';
+    state.tx.search = '';
+    state.tx.page = 1;
+    state.tx.expanded = null;
+    const search = $('#txSearch');
+    if (search) search.value = '';
+    const cat = $('#categoryFilter');
+    if (cat) cat.value = '';
+    renderRiskFilter();
+    loadTransactions();
+  }
+
+  function exportAuditCsv() {
+    const params = new URLSearchParams({
+      risk: state.tx.risk, search: state.tx.search, category: state.tx.category, sort: state.tx.sort,
+    });
+    const link = document.createElement('a');
+    link.href = `/api/transactions/export.csv?${params.toString()}`;
+    link.download = 'verisaka_audit.csv';
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => link.remove(), 1000);
+    toast('Menyiapkan unduhan CSV audit…', 'info', 2600);
   }
 
   async function openProofById(id) {
@@ -872,7 +938,7 @@
   function resetAfterReplace(ov, opts = {}) {
     state.tx.seq += 1;
     state.proofSeq += 1;
-    state.tx = { page: 1, risk: 'all', search: '', category: '', data: null, loading: false, expanded: null, seq: state.tx.seq };
+    state.tx = { page: 1, risk: 'all', search: '', category: '', sort: 'ledger', pageSize: PAGE_SIZE, data: null, loading: false, expanded: null, seq: state.tx.seq };
     state.proof = null;
     state.proofLoading = false;
     state.proofError = null;
@@ -885,6 +951,12 @@
     if (search) search.value = '';
     const cat = $('#categoryFilter');
     if (cat) cat.value = '';
+    const sortSel = $('#sortSelect');
+    if (sortSel) sortSel.value = 'ledger';
+    const pageSel = $('#pageSizeSelect');
+    if (pageSel) pageSel.value = String(PAGE_SIZE);
+    const clearBtn = $('#clearFiltersBtn');
+    if (clearBtn) clearBtn.hidden = true;
     const vid = $('#verifyRecordId');
     if (vid) vid.value = '';
     const vh = $('#verifyHash');
@@ -1142,11 +1214,13 @@
     }
   }
 
-  async function loadLatency() {
+  async function loadLatency(force = false) {
     state.exp.latencyLoading = true;
     state.exp.latencyError = null;
+    if (state.exp.summary) renderExperiments();
+    let lat = null;
     try {
-      const lat = await api('/api/experiments/latency?max_n=100000');
+      lat = await api(`/api/experiments/latency?max_n=100000${force ? '&fresh=true' : ''}`);
       state.exp.latency = lat;
       state.exp.latencyLoading = false;
       state.exp.latencyError = null;
@@ -1155,6 +1229,7 @@
       state.exp.latencyError = err.message;
     }
     if (state.exp.summary) renderExperiments();
+    if (force && lat) toast('Benchmark latensi selesai diukur ulang.', 'success', 3200);
   }
 
   function fmtK(n) {
@@ -1190,7 +1265,7 @@
       { key: 'build', field: 'build_tree_ms', name: 'Bangun pohon Merkle', color: '#C08A2E', cls: 'build' },
       { key: 'verify', field: 'verify_ms', name: 'Verifikasi 1 proof', color: '#1C7D5B', cls: 'verify' },
     ];
-    const lines = series.map((s) => `<polyline class="lc-line ${s.cls}" points="${pts.map((p) => `${xOf(p.n).toFixed(2)},${yOf(p[s.field]).toFixed(2)}`).join(' ')}"/>`).join('');
+    const lines = series.map((s) => `<polyline class="lc-line ${s.cls}" pathLength="1" points="${pts.map((p) => `${xOf(p.n).toFixed(2)},${yOf(p[s.field]).toFixed(2)}`).join(' ')}"/>`).join('');
     const dots = series.map((s) => pts.map((p) => `<circle class="lc-dot ${s.cls}" cx="${xOf(p.n).toFixed(2)}" cy="${yOf(p[s.field]).toFixed(2)}" r="3.7"/>`).join('')).join('');
     const hits = series.map((s) => pts.map((p) => `<circle class="lc-hit" cx="${xOf(p.n).toFixed(2)}" cy="${yOf(p[s.field]).toFixed(2)}" r="12" data-series="${s.name}" data-color="${s.color}" data-n="${p.n}" data-ms="${p[s.field]}" data-steps="${p.proof_steps}"><title>${s.name} · n=${fmtNum(p.n)} · ${fmtMs(p[s.field])} ms</title></circle>`).join('')).join('');
     const last = pts[pts.length - 1];
@@ -1242,7 +1317,7 @@
       const lastP = pts[pts.length - 1];
       latencyHtml = `
         <div class="latency-layout">
-          <div class="latency-chart-wrap" id="latencyChartWrap">
+          <div class="latency-chart-wrap chart-reveal ${exp.latencyLoading ? 'is-refreshing' : ''}" id="latencyChartWrap">
             <div class="legend">
               <span class="legend-item"><i class="legend-line scan"></i>Pemindaian penuh hash-chain · O(n)</span>
               <span class="legend-item"><i class="legend-line build"></i>Bangun pohon Merkle · O(n)</span>
@@ -1257,6 +1332,7 @@
           </div>
         </div>
         <div class="exp-note">${esc(latency.note || '')} ${esc(latency.environment || '')}</div>
+        ${exp.latencyError ? `<div class="notice-box">${icon('alert')}<div><strong>Pengukuran ulang gagal.</strong> ${esc(exp.latencyError)} Data di atas masih hasil pengukuran sebelumnya.</div></div>` : ''}
         <details class="table-details"><summary>Lihat tabel hasil pengukuran</summary>
           <div class="table-wrap"><table class="data-table">
             <thead><tr><th>n</th><th class="num">Tinggi</th><th class="num">Langkah proof</th><th class="num">Bangun pohon (ms)</th><th class="num">Full-scan (ms)</th><th class="num">Verifikasi (ms)</th><th class="num">Percepatan</th></tr></thead>
@@ -1281,24 +1357,36 @@
       <section class="panel exp-panel">
         <div class="section-head">
           <div><h3>Kompleksitas &amp; Latensi</h3><p class="panel-sub">Bangun Merkle Tree O(n) vs verifikasi satu record O(log n) vs pemindaian penuh hash biasa O(n). Sumbu memakai skala log-log.</p></div>
-          <span class="badge-soft">${icon('activity')} Diukur langsung</span>
+          <div class="section-head-actions">
+            <span class="badge-soft">${icon('activity')} Diukur langsung</span>
+            <button type="button" class="btn btn-ghost btn-sm" data-exp-action="rerun-latency" ${exp.latencyLoading || !latency ? 'disabled' : ''}>${icon('rotate')} <span>${exp.latencyLoading ? 'Mengukur…' : 'Ukur ulang'}</span></button>
+          </div>
         </div>
         ${latencyHtml}
       </section>
       <div class="exp-grid">${experimentsMatrixHTML(matrix)}${experimentsAblationHTML(ev)}</div>
       <div class="exp-grid even">${experimentsBenfordHTML(s, ev)}${experimentsTypesHTML(ev)}</div>`;
-    bindLatencyTooltip();
+    observeCharts(el);
   }
 
-  function bindLatencyTooltip() {
-    const wrap = $('#latencyChartWrap');
+  function bindChartTooltip() {
     const tip = $('#chartTooltip');
-    if (!wrap || !tip) return;
-    wrap.addEventListener('pointermove', (e) => {
-      const target = e.target.closest ? e.target.closest('.lc-hit') : null;
-      if (!target) { tip.hidden = true; return; }
-      const d = target.dataset;
-      tip.innerHTML = `<strong>${esc(d.series)}</strong><div class="tt-row"><span>Jumlah record</span><b>${fmtNum(d.n)}</b></div><div class="tt-row"><span>Waktu</span><b>${fmtMs(d.ms)} ms</b></div>${d.series.includes('Verifikasi') ? `<div class="tt-row"><span>Langkah proof</span><b>${fmtNum(d.steps)} hash</b></div>` : ''}`;
+    if (!tip) return;
+    const hide = () => { tip.hidden = true; };
+    document.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') { hide(); return; }
+      const target = e.target && e.target.closest ? e.target.closest('.lc-hit, [data-tip-rows]') : null;
+      if (!target) { hide(); return; }
+      if (target.classList.contains('lc-hit')) {
+        const d = target.dataset;
+        tip.innerHTML = `<strong>${esc(d.series)}</strong><div class="tt-row"><span>Jumlah record</span><b>${fmtNum(d.n)}</b></div><div class="tt-row"><span>Waktu</span><b>${fmtMs(d.ms)} ms</b></div>${d.series.includes('Verifikasi') ? `<div class="tt-row"><span>Langkah proof</span><b>${fmtNum(d.steps)} hash</b></div>` : ''}`;
+      } else {
+        const rows = String(target.dataset.tipRows || '').split('||').map((part) => {
+          const [label, ...rest] = part.split('|');
+          return `<div class="tt-row"><span>${esc(label)}</span><b>${esc(rest.join('|'))}</b></div>`;
+        }).join('');
+        tip.innerHTML = `<strong>${esc(target.dataset.tipTitle || '')}</strong>${rows}`;
+      }
       tip.hidden = false;
       const pad = 14;
       let x = e.clientX + pad;
@@ -1308,9 +1396,9 @@
       if (y + r.height > window.innerHeight - 8) y = e.clientY - r.height - pad;
       tip.style.left = `${Math.max(8, x)}px`;
       tip.style.top = `${Math.max(8, y)}px`;
-    });
-    wrap.addEventListener('pointerleave', () => { tip.hidden = true; });
-    wrap.addEventListener('pointercancel', () => { tip.hidden = true; });
+    }, { passive: true });
+    document.addEventListener('pointerdown', hide, { passive: true });
+    window.addEventListener('scroll', hide, { passive: true });
   }
 
   function experimentsMatrixHTML(matrix) {
@@ -1357,12 +1445,12 @@
           <div class="notice-box">${icon('info')}<div><strong>Dataset ini tidak memiliki label ground truth.</strong> Ablation study hanya tersedia untuk dataset sintetis yang dibuat lewat tombol <em>Generate Data</em>. Audit AI, matriks tamper, dan benchmark latensi tetap berjalan pada data unggahan Anda.</div></div>
         </section>`;
     }
-    const cards = (ev.ablation || []).map((a) => {
+    const cards = (ev.ablation || []).map((a, i) => {
       const m = a.metrics || {};
       const c = a.confusion || {};
       const best = a.key === 'hybrid';
       return `
-        <div class="ablation-card ${best ? 'best' : ''}">
+        <div class="ablation-card ${best ? 'best' : ''}" style="--d:${i}">
           <div class="ablation-head">
             <div class="ablation-name"><strong>${esc(a.label)}</strong><small>${esc(a.description)}</small></div>
             <div class="ablation-f1"><span>F1-score</span><strong>${fmtDec(m.f1, 2)}</strong></div>
@@ -1381,7 +1469,7 @@
           <div><h3>Evaluasi AI Watchdog</h3><p class="panel-sub">Ablation study terhadap ${fmtNum(ev.ground_truth_count || 0)} anomali terkontrol dari ${fmtNum(ev.total || 0)} record sintetis. Ground truth tidak pernah dibaca oleh detektor.</p></div>
           <span class="badge-soft">${icon('flask')} ${fmtNum(ev.ground_truth_count || 0)} anomali</span>
         </div>
-        <div class="ablation-grid">${cards}</div>
+        <div class="ablation-grid chart-reveal">${cards}</div>
         <div class="exp-note">Kelas positif = anomali. Presisi = TP/(TP+FP), recall = TP/(TP+FN), F1 = rata-rata harmonik keduanya. Hybrid menggabungkan Benford, Isolation Forest, dan aturan audit.</div>
       </section>`;
   }
@@ -1401,7 +1489,7 @@
             <div><h3>Benford: Data Normal vs Manipulasi</h3><p class="panel-sub">Digit pertama nominal. Data normal mengikuti Hukum Benford; anomali mark-up sengaja ditumpuk di digit 8–9 sehingga distribusinya menyimpang.</p></div>
             <span class="badge-soft ${normal.conforms && !manip.conforms ? 'ok' : ''}">p normal ${fmtP(normal.p_value)} · p manip ${fmtP(manip.p_value)}</span>
           </div>
-          <div class="bf-chart">${benfordBarsHTML(digits, top, 'split')}</div>
+          <div class="bf-chart chart-reveal">${benfordBarsHTML(digits, top, 'split')}</div>
           <div class="bf-legend"><span><i class="bf-swatch normal"></i>Normal (n=${fmtNum(normal.n)})</span><span><i class="bf-swatch manip"></i>Manipulasi (n=${fmtNum(manip.n)})</span><span><i class="bf-swatch expected"></i>Ekspektasi Benford</span></div>
           <div class="bf-foot"><strong>Data normal:</strong> p = ${fmtP(normal.p_value)} (${normal.conforms ? 'konform' : 'menyimpang'}) · χ² = ${fmtDec(normal.chi_square, 2)}. <strong>Data manipulasi:</strong> p = ${fmtP(manip.p_value)} · χ² = ${fmtDec(manip.chi_square, 2)}. Perbedaan inilah yang ditangkap uji Benford.</div>
         </section>`;
@@ -1416,7 +1504,7 @@
           <div><h3>Distribusi Digit Pertama</h3><p class="panel-sub">Observasi dataset ini terhadap ekspektasi Hukum Benford. Dataset unggahan tidak memiliki label normal/manipulasi.</p></div>
           <span class="badge-soft ${b.conforms ? 'ok' : 'bad'}">${b.conforms ? 'Konform' : 'Menyimpang'}</span>
         </div>
-        <div class="bf-chart">${benfordBarsHTML(b.digits, top, 'single')}</div>
+        <div class="bf-chart chart-reveal">${benfordBarsHTML(b.digits, top, 'single')}</div>
         <div class="bf-legend"><span><i class="bf-swatch observed"></i>Observasi (n=${fmtNum(b.n)})</span><span><i class="bf-swatch expected"></i>Ekspektasi Benford</span></div>
         <div class="bf-foot">χ² = ${fmtDec(b.chi_square, 2)} · p-value = ${fmtP(b.p_value)} (α = 0,05) · df = ${b.dof || 8}.</div>
       </section>`;
@@ -1431,8 +1519,8 @@
         </section>`;
     }
     const types = ev.anomaly_types || [];
-    const rows = types.map((t) => `
-      <div class="type-row">
+    const rows = types.map((t, i) => `
+      <div class="type-row" style="--d:${i}">
         <div class="type-head"><strong>${esc(t.label)}</strong><span><b>${t.detected}/${t.total}</b> · ${fmtDec(t.recall * 100, 0)}%</span></div>
         <div class="type-track"><i style="width:${Math.round(t.recall * 100)}%"></i></div>
       </div>`).join('');
@@ -1442,7 +1530,7 @@
           <div><h3>Recall per Jenis Anomali</h3><p class="panel-sub">Berapa persen setiap jenis anomali terkontrol yang berhasil ditandai oleh skor hibrida (risiko Sedang atau Kritis).</p></div>
           <span class="badge-soft ok">${icon('check')} Hibrida</span>
         </div>
-        <div class="type-list">${rows || '<div class="notice-box info">Tidak ada anomali terkontrol pada dataset ini.</div>'}</div>
+        <div class="type-list chart-reveal">${rows || '<div class="notice-box info">Tidak ada anomali terkontrol pada dataset ini.</div>'}</div>
         <div class="exp-note">Mark-up, duplikasi, input tengah malam, dan nominal bulat besar masing-masing memiliki sinyal aturan audit; Isolation Forest dan Benford membantu menangkap variasi yang belum terdaftar.</div>
       </section>`;
   }
@@ -1569,6 +1657,112 @@
   }
 
   /* ------------------------------------------------------------------------
+     Command palette & scroll-to-top
+     ------------------------------------------------------------------------ */
+  function commandItems() {
+    return [
+      { id: 'go-audit', group: 'Navigasi', label: 'Buka Audit AI', hint: 'Lapisan 1', icon: 'audit', keywords: 'tabel transaksi benford risiko', run: () => switchTab('audit') },
+      { id: 'go-merkle', group: 'Navigasi', label: 'Buka Merkle Inspector', hint: 'Lapisan 2', icon: 'tree', keywords: 'merkle proof root hash', run: () => switchTab('merkle') },
+      { id: 'go-verify', group: 'Navigasi', label: 'Buka Verifier Publik', hint: 'Lapisan 3', icon: 'verify', keywords: 'verifikasi publik valid dimanipulasi', run: () => switchTab('verify') },
+      { id: 'go-exp', group: 'Navigasi', label: 'Buka Bukti & Eksperimen', hint: 'Validasi', icon: 'flask', keywords: 'latensi benchmark tamper ablation', run: () => switchTab('experiments') },
+      { id: 'focus-search', group: 'Aksi', label: 'Cari transaksi di tabel', hint: '/', icon: 'search', keywords: 'filter cari cari transaksi', run: () => { switchTab('audit'); setTimeout(() => { const s = $('#txSearch'); if (s) { s.focus(); s.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 110); } },
+      { id: 'verify-sample', group: 'Aksi', label: 'Verifikasi record contoh', hint: 'Otomatis', icon: 'shield', keywords: 'contoh sampel verify publik', run: async () => { switchTab('verify'); await pickVerifySample(); if ($('#verifyRecordId').value.trim()) await runVerify(); } },
+      { id: 'export-csv', group: 'Aksi', label: 'Ekspor hasil audit ke CSV', hint: 'Unduh', icon: 'download', keywords: 'export csv unduh laporan excel', run: exportAuditCsv },
+      { id: 'copy-root', group: 'Aksi', label: 'Salin Merkle Root', hint: 'SHA-256', icon: 'copy', keywords: 'anchor root hash salin', run: () => { const root = state.overview && state.overview.anchor && state.overview.anchor.root; if (root) copyText(root, 'Merkle Root disalin.'); else toast('Merkle Root belum tersedia.', 'info'); } },
+      { id: 'rerun-latency', group: 'Aksi', label: 'Ukur ulang benchmark latensi', hint: '100.000 record', icon: 'rotate', keywords: 'benchmark ulang latensi eksperimen', run: () => { switchTab('experiments'); if (state.exp.summary && !state.exp.latencyLoading) loadLatency(true); else if (!state.exp.loaded && !state.exp.loading) loadExperiments(); } },
+      { id: 'generate', group: 'Dataset', label: 'Generate data sintetis', hint: 'Seed & anomali', icon: 'sparkles', keywords: 'buat data sintetis demo seed', run: openGenerateModal },
+      { id: 'import', group: 'Dataset', label: 'Impor data publik CSV', hint: 'Upload', icon: 'upload', keywords: 'unggah upload csv data publik', run: openImportModal },
+      { id: 'scroll-top', group: 'Tampilan', label: 'Kembali ke atas', hint: 'Atas', icon: 'arrow-up', keywords: 'scroll atas top', run: () => window.scrollTo({ top: 0, behavior: 'smooth' }) },
+    ];
+  }
+
+  let cmdMatches = [];
+  let cmdIndex = 0;
+
+  function renderCommandList(query = '') {
+    const q = query.trim().toLowerCase();
+    const all = commandItems();
+    cmdMatches = q ? all.filter((c) => `${c.label} ${c.keywords || ''} ${c.group}`.toLowerCase().includes(q)) : all;
+    cmdIndex = 0;
+    const list = $('#cmdList');
+    if (!list) return;
+    const brand = $('.cmd-foot-brand');
+    if (brand) brand.textContent = q ? `${cmdMatches.length} hasil` : 'VERISAKA Command';
+    if (!cmdMatches.length) {
+      list.innerHTML = `<div class="cmd-empty">${icon('search')}<span>Tidak ada perintah yang cocok dengan “${esc(query.trim())}”.</span></div>`;
+      return;
+    }
+    let lastGroup = '';
+    list.innerHTML = cmdMatches.map((c, i) => {
+      const head = c.group !== lastGroup ? `<div class="cmd-group">${esc(c.group)}</div>` : '';
+      lastGroup = c.group;
+      return `${head}<button type="button" class="cmd-item ${i === 0 ? 'active' : ''}" data-cmd-index="${i}" role="option" aria-selected="${i === 0}">
+        <span class="cmd-item-icon">${icon(c.icon)}</span>
+        <span class="cmd-item-label">${esc(c.label)}</span>
+        ${c.hint ? `<span class="cmd-item-hint">${esc(c.hint)}</span>` : ''}
+        <span class="cmd-item-go">${icon('arrow-right')}</span>
+      </button>`;
+    }).join('');
+  }
+
+  function moveCommand(delta) {
+    if (!cmdMatches.length) return;
+    cmdIndex = (cmdIndex + delta + cmdMatches.length) % cmdMatches.length;
+    $$('.cmd-item', $('#cmdList')).forEach((el) => {
+      const active = Number(el.dataset.cmdIndex) === cmdIndex;
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-selected', String(active));
+      if (active) el.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function runCommand(index) {
+    const item = cmdMatches[index];
+    if (!item) return;
+    closeModal('commandModal');
+    setTimeout(() => {
+      try {
+        const result = item.run();
+        if (result && typeof result.catch === 'function') result.catch((err) => toast(err.message || 'Perintah gagal dijalankan.', 'error'));
+      } catch (err) {
+        toast(err.message || 'Perintah gagal dijalankan.', 'error');
+      }
+    }, 0);
+  }
+
+  function openCommandPalette() {
+    $$('.modal-backdrop').forEach((m) => { if (m.id !== 'commandModal' && !m.hidden) closeModal(m.id); });
+    closeSidebar();
+    const input = $('#cmdInput');
+    if (input) input.value = '';
+    renderCommandList('');
+    openModal('commandModal');
+    setTimeout(() => { if (input) input.focus(); }, 50);
+  }
+
+  function initScrollTop() {
+    const btn = $('#scrollTopBtn');
+    if (!btn) return;
+    const update = () => {
+      const doc = document.documentElement;
+      const y = window.scrollY || doc.scrollTop || 0;
+      const max = doc.scrollHeight - window.innerHeight;
+      const progress = max > 0 ? Math.min(1, Math.max(0, y / max)) : 0;
+      btn.style.setProperty('--p', progress.toFixed(4));
+      btn.classList.toggle('show', y > 300);
+    };
+    let ticking = false;
+    window.addEventListener('scroll', () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => { update(); ticking = false; });
+    }, { passive: true });
+    window.addEventListener('resize', update);
+    btn.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    update();
+  }
+
+  /* ------------------------------------------------------------------------
      Global event wiring
      ------------------------------------------------------------------------ */
   function bindGlobalEvents() {
@@ -1581,12 +1775,28 @@
       if (btn) switchTab(btn.dataset.tab);
     });
     $('#sideAnchor').addEventListener('click', (e) => {
+      if (e.target.closest('[data-copy-root]')) {
+        const root = state.overview && state.overview.anchor && state.overview.anchor.root;
+        if (root) copyText(root, 'Merkle Root disalin.');
+        return;
+      }
       if (e.target.closest('[data-goto]')) switchTab('merkle');
     });
 
     // Topbar
     $('#openImportBtn').addEventListener('click', openImportModal);
     $('#openGenerateBtn').addEventListener('click', openGenerateModal);
+    $('#cmdTrigger').addEventListener('click', openCommandPalette);
+    $('#cmdInput').addEventListener('input', (e) => renderCommandList(e.target.value));
+    $('#cmdInput').addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); moveCommand(1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); moveCommand(-1); }
+      else if (e.key === 'Enter') { e.preventDefault(); runCommand(cmdIndex); }
+    });
+    $('#cmdList').addEventListener('click', (e) => {
+      const item = e.target.closest('.cmd-item[data-cmd-index]');
+      if (item) runCommand(Number(item.dataset.cmdIndex));
+    });
 
     // Global alert
     $('#globalAlert').addEventListener('click', (e) => {
@@ -1614,6 +1824,20 @@
       state.tx.expanded = null;
       loadTransactions();
     });
+    $('#sortSelect').addEventListener('change', (e) => {
+      state.tx.sort = e.target.value;
+      state.tx.page = 1;
+      state.tx.expanded = null;
+      loadTransactions();
+    });
+    $('#pageSizeSelect').addEventListener('change', (e) => {
+      state.tx.pageSize = Number(e.target.value) || PAGE_SIZE;
+      state.tx.page = 1;
+      state.tx.expanded = null;
+      loadTransactions();
+    });
+    $('#clearFiltersBtn').addEventListener('click', clearTxFilters);
+    $('#exportCsvBtn').addEventListener('click', exportAuditCsv);
     const searchHandler = debounce(() => {
       state.tx.page = 1;
       state.tx.expanded = null;
@@ -1728,6 +1952,7 @@
       if (!act) return;
       if (act.dataset.expAction === 'retry') loadExperiments();
       else if (act.dataset.expAction === 'retry-latency') loadLatency();
+      else if (act.dataset.expAction === 'rerun-latency') loadLatency(true);
     });
   }
 
@@ -1751,6 +1976,23 @@
     $('#generateSubmit').addEventListener('click', submitGenerate);
 
     document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'k') {
+        e.preventDefault();
+        const palette = $('#commandModal');
+        if (palette && !palette.hidden) closeModal('commandModal');
+        else openCommandPalette();
+        return;
+      }
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const t = e.target;
+        const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+        if (!typing && $$('.modal-backdrop').every((m) => m.hidden)) {
+          e.preventDefault();
+          switchTab('audit');
+          setTimeout(() => { const s = $('#txSearch'); if (s) { s.focus(); s.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 110);
+        }
+        return;
+      }
       if (e.key !== 'Escape') return;
       const open = $$('.modal-backdrop').filter((m) => !m.hidden);
       if (open.length) closeModal(open[open.length - 1].id);
@@ -1771,6 +2013,10 @@
   async function init() {
     bindGlobalEvents();
     bindModalEvents();
+    bindChartTooltip();
+    initScrollTop();
+    const kbd = $('#cmdKbd');
+    if (kbd && /Mac|iPhone|iPad/i.test(navigator.platform || '')) kbd.textContent = '⌘ K';
     renderVerifyHistory();
     renderVerifyResult();
     const hashTab = (location.hash || '').replace('#', '');

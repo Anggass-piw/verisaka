@@ -1,45 +1,47 @@
 /* ==========================================================================
    VERISAKA — Design System
-   Warm editorial government-tech: forest green, cream paper, muted gold.
+   Luminous glass interface: deep forest emerald, holographic mint, muted gold.
    ========================================================================== */
 
 :root {
-  --bg: #F4F1E8;
-  --bg-2: #ECE8DC;
-  --surface: #FFFDF8;
-  --surface-2: #FAF7F0;
-  --surface-3: #F4F0E6;
-  --ink: #11261D;
-  --ink-2: #2B3D34;
-  --muted: #66726B;
-  --muted-2: #8B948E;
-  --line: #E4DED0;
-  --line-2: #EFEAE0;
-  --brand: #0B3A2A;
-  --brand-2: #115A42;
-  --brand-3: #1C7A5B;
-  --brand-ink: #08251B;
-  --gold: #C08A2E;
-  --gold-2: #E2B35D;
-  --gold-soft: #F8EED9;
-  --ok: #1C7D5B;
-  --ok-soft: #E6F3EC;
-  --ok-line: #B9DCCB;
-  --warn: #A96912;
-  --warn-soft: #FBF1DF;
-  --warn-line: #EBD3A6;
-  --bad: #B43F38;
-  --bad-soft: #FAE8E5;
-  --bad-line: #EBC0BB;
+  --bg: #EAF2EE;
+  --bg-2: #E0EBE6;
+  --surface: rgba(255, 255, 255, .64);
+  --surface-2: rgba(255, 255, 255, .44);
+  --surface-3: rgba(222, 236, 230, .58);
+  --ink: #0A241C;
+  --ink-2: #274237;
+  --muted: #586E66;
+  --muted-2: #82978F;
+  --line: rgba(255, 255, 255, .74);
+  --line-2: rgba(11, 54, 40, .09);
+  --brand: #0A3B2B;
+  --brand-2: #0D6A4E;
+  --brand-3: #16A17A;
+  --brand-ink: #06231A;
+  --gold: #B17F25;
+  --gold-2: #F0C56C;
+  --gold-soft: rgba(246, 228, 187, .55);
+  --ok: #0F8A68;
+  --ok-soft: rgba(208, 244, 231, .66);
+  --ok-line: rgba(116, 201, 170, .55);
+  --warn: #A4650F;
+  --warn-soft: rgba(252, 239, 210, .68);
+  --warn-line: rgba(232, 197, 136, .6);
+  --bad: #B6423A;
+  --bad-soft: rgba(252, 227, 223, .74);
+  --bad-line: rgba(235, 176, 168, .65);
   --bad-strong: #8E2B25;
-  --sidebar: #0A281E;
-  --sidebar-2: #0D3226;
-  --shadow-sm: 0 1px 2px rgba(15, 35, 25, .05);
-  --shadow-md: 0 1px 2px rgba(15, 35, 25, .04), 0 20px 44px -30px rgba(15, 35, 25, .28);
-  --shadow-lg: 0 30px 80px -30px rgba(6, 28, 19, .45);
-  --radius: 20px;
-  --radius-sm: 14px;
-  --radius-xs: 10px;
+  --sidebar: #06251B;
+  --sidebar-2: #0A3528;
+  --mint: #22C7A0;
+  --mint-2: #7EF0D0;
+  --shadow-sm: 0 1px 0 rgba(255, 255, 255, .86) inset, 0 16px 38px -28px rgba(6, 38, 27, .4);
+  --shadow-md: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 24px 58px -32px rgba(6, 38, 27, .46);
+  --shadow-lg: 0 34px 88px -32px rgba(4, 26, 19, .55);
+  --radius: 24px;
+  --radius-sm: 16px;
+  --radius-xs: 12px;
   --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;

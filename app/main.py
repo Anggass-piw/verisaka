@@ -1,6 +1,8 @@
 """VERISAKA — FastAPI application entry point."""
 from __future__ import annotations
 
+import csv
+import io
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,7 @@ from .csv_import import TEMPLATE_CSV, parse_csv
 from .data_gen import DEFAULT_INJECTION_RATE, DEFAULT_SEED, DEFAULT_SIZE, PROGRAM
 from .experiments import experiments_summary, latency_experiment
 from .ledger import (
+    export_transactions,
     generate_and_store,
     get_overview,
     get_proof,
@@ -191,6 +194,33 @@ def dataset_reset() -> dict[str, Any]:
     }
 
 
+@api.get("/api/transactions/export.csv")
+def transactions_export(
+    risk: str = Query("all"),
+    search: str = Query(""),
+    category: str = Query(""),
+    sort: str = Query("ledger"),
+) -> Response:
+    rows, truncated = export_transactions(risk=risk, search=search, category=category, sort=sort)
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+    writer.writerow([
+        "id", "desa", "kecamatan", "kategori", "penerima", "metode", "nominal",
+        "waktu_input", "risiko", "skor_risiko", "alasan",
+    ])
+    for row in rows:
+        writer.writerow([
+            row["id"], row["village"], row["district"], row["category"], row["recipient"],
+            row["channel"], row["amount"], row["submitted_at"], row["risk_level"],
+            row["risk_score"], " | ".join(row["reasons"]),
+        ])
+    headers = {"Content-Disposition": 'attachment; filename="verisaka_audit.csv"'}
+    if truncated:
+        headers["X-Export-Truncated"] = "true"
+    return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
+
+
 @api.get("/api/template.csv")
 def template_csv() -> Response:
     return Response(
@@ -283,8 +313,11 @@ def experiments_summary_route() -> dict[str, Any]:
 
 
 @api.get("/api/experiments/latency")
-def experiments_latency(max_n: int = Query(100_000, ge=500, le=150_000)) -> dict[str, Any]:
-    return latency_experiment(max_n)
+def experiments_latency(
+    max_n: int = Query(100_000, ge=500, le=150_000),
+    fresh: bool = Query(False),
+) -> dict[str, Any]:
+    return latency_experiment(max_n, fresh=fresh)
 
 
 if STATIC_DIR.exists():

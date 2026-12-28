@@ -594,6 +594,14 @@ def get_overview() -> dict[str, Any]:
     }
 
 
+def _transaction_order(sort: str) -> str:
+    return {
+        "risk": "risk_score DESC, idx ASC",
+        "amount": "amount DESC, idx ASC",
+        "recent": "submitted_at DESC, idx DESC",
+    }.get(sort, "idx ASC")
+
+
 def list_transactions(
     *,
     page: int = 1,
@@ -619,7 +627,7 @@ def list_transactions(
         pattern = f"%{needle}%"
         params.extend([pattern, pattern, pattern])
     where_sql = " AND ".join(where)
-    order_sql = "risk_score DESC, idx ASC" if sort == "risk" else "idx ASC"
+    order_sql = _transaction_order(sort)
 
     conn = _connect()
     try:
@@ -653,6 +661,60 @@ def list_transactions(
             "components": json.loads(r["components_json"]),
         })
     return {"items": items, "total": int(total), "page": page, "pages": pages, "page_size": page_size}
+
+
+def export_transactions(
+    *,
+    risk: str = "all",
+    search: str = "",
+    category: str = "",
+    sort: str = "ledger",
+    limit: int = 25_000,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return all transactions matching the active audit filters for CSV export."""
+    where = ["1 = 1"]
+    params: list[Any] = []
+    if risk in ("Kritis", "Sedang", "Rendah"):
+        where.append("risk_level = ?")
+        params.append(risk)
+    if category:
+        where.append("category = ?")
+        params.append(category)
+    if search.strip():
+        needle = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("(id LIKE ? ESCAPE '\\' OR recipient LIKE ? ESCAPE '\\' OR village LIKE ? ESCAPE '\\')")
+        pattern = f"%{needle}%"
+        params.extend([pattern, pattern, pattern])
+    where_sql = " AND ".join(where)
+    order_sql = _transaction_order(sort)
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, village, district, category, recipient, channel, amount, submitted_at, "
+            "risk_score, risk_level, reasons_json FROM transactions "
+            f"WHERE {where_sql} ORDER BY {order_sql} LIMIT ?",
+            [*params, int(limit) + 1],
+        ).fetchall()
+    finally:
+        conn.close()
+    truncated = len(rows) > limit
+    items = [
+        {
+            "id": r["id"],
+            "village": r["village"],
+            "district": r["district"],
+            "category": r["category"],
+            "recipient": r["recipient"],
+            "channel": r["channel"],
+            "amount": int(r["amount"]),
+            "submitted_at": r["submitted_at"],
+            "risk_score": r["risk_score"],
+            "risk_level": r["risk_level"],
+            "reasons": json.loads(r["reasons_json"]),
+        }
+        for r in rows[:limit]
+    ]
+    return items, truncated
 
 
 def _record_public(row: sqlite3.Row) -> dict[str, Any]:
