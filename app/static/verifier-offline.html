@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VERISAKA — Verifier Luring Mandiri</title>
+<style>
+  * { box-sizing: border-box; }
+  :root { --green: #0B3B2C; --green-2: #1D6A4D; --gold: #F2C76B; --ink: #12261f; --muted: #5d7068; --line: #d7e2dc; --bg: #f2f7f3; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.55; }
+  header { background: linear-gradient(135deg, #0B3B2C, #145742); color: #F7F2E4; padding: 26px 20px; }
+  header .wrap, main { max-width: 980px; margin: 0 auto; }
+  header small { display: block; color: var(--gold); text-transform: uppercase; letter-spacing: .14em; font-size: 11px; font-weight: 700; }
+  header h1 { margin: 6px 0 6px; font-size: 26px; }
+  header p { margin: 0; color: #cfe7dd; font-size: 13px; }
+  main { padding: 22px 20px 60px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px; box-shadow: 0 12px 34px -20px rgba(11, 59, 44, .35); margin-bottom: 16px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  p.lead { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  label { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 12px 0 5px; }
+  textarea, input[type=text] { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: 12px/1.5 Consolas, "Courier New", monospace; background: #fbfdfc; color: var(--ink); }
+  textarea { min-height: 190px; resize: vertical; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+  button, .btn { border: 0; border-radius: 10px; padding: 10px 16px; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
+  .primary { background: linear-gradient(135deg, #1F8A68, #116149); color: #fff; }
+  .ghost { background: #eef5f1; color: var(--green); border: 1px solid var(--line); }
+  .result { margin-top: 14px; border-radius: 12px; padding: 12px 14px; border: 1px solid var(--line); background: #f8fbf9; }
+  .result.ok { border-color: #9fd2bd; background: #f2fbf7; }
+  .result.bad { border-color: #e0a29c; background: #fdf4f3; }
+  .result strong { display: block; font-size: 18px; }
+  .result.ok strong { color: #116149; }
+  .result.bad strong { color: #a5372f; }
+  code, .mono { font-family: Consolas, "Courier New", monospace; font-size: 11.5px; word-break: break-all; }
+  .kv { display: grid; grid-template-columns: 180px 1fr; gap: 4px 10px; margin-top: 8px; font-size: 12px; }
+  .kv span { color: var(--muted); }
+  .hint { font-size: 12px; color: var(--muted); }
+  a { color: #0f5a43; }
+  .top-links { margin-top: 10px; display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; }
+  .top-links a { color: #F7F2E4; }
+  .sig-list { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; }
+  .sig-list li { padding: 4px 0; }
+  @media (max-width: 600px) { .kv { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <small>VERISAKA · Alat mandiri</small>
+    <h1>Verifier Luring</h1>
+    <p>Periksa bukti Merkle dan tanda tangan anchor tanpa server, tanpa internet. Semua hitungan berjalan di browser ini.</p>
+    <div class="top-links">
+      <a href="/">Buka aplikasi utama</a>
+      <a href="/warga">Tampilan warga</a>
+      <a href="/static/app.js" download>Simpan app.js</a>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="card">
+    <h2>1. Tempel bukti JSON</h2>
+    <p class="lead">Tempel bukti dari Verifier Publik / Inspector (<code>verisaka-proof</code>) atau receipt anchor (<code>verisaka-anchor-receipt</code>). Kamu juga bisa memilih file JSON.</p>
+    <div class="row">
+      <input type="file" id="fileInput" accept=".json,application/json">
+      <button type="button" class="ghost" id="exampleBtn">Isi contoh dari server</button>
+    </div>
+    <label for="jsonInput">Bukti JSON</label>
+    <textarea id="jsonInput" spellcheck="false" placeholder='{"record": {...}, "proof": [...], "anchor_root": "..."}  atau  {"type":"verisaka-anchor-receipt", "signature": {...}}'></textarea>
+    <label for="rootInput">Root pembanding (opsional, disarankan untuk proof)</label>
+    <input type="text" id="rootInput" spellcheck="false" placeholder="Tempel root 64 karakter dari receipt anchor">
+    <div class="row">
+      <button type="button" class="primary" id="verifyBtn">Verifikasi di Browser</button>
+      <button type="button" class="ghost" id="clearBtn">Bersihkan</button>
+    </div>
+    <div class="hint" id="status" style="margin-top:10px"></div>
+  </section>
+  <section class="card">
+    <h2>2. Hasil</h2>
+    <div id="result"><p class="hint">Belum ada bukti yang diperiksa.</p></div>
+  </section>
+  <section class="card">
+    <h2>Yang diperiksa alat ini</h2>
+    <p class="lead">Proof: SHA-256 dari JSON kanonik record, leaf hash-chain, lalu semua sibling hash sampai root. Tanda tangan: ECDSA P-256 (SHA-256) atas payload kanonik receipt/buletin, termasuk cosign witness bila ada.</p>
+    <p class="hint">Aturan kanonik record: urutan field <code>id, village, district, category, recipient, channel, amount, submitted_at</code>, JSON tanpa spasi. Ini sama dengan aturan server VERISAKA.</p>
+  </section>
+</main>
+<script>
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  const enc = new TextEncoder();
+  function b64ToBytes(text) {
+    let s = String(text || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function toHex(buf) {
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  async function sha256(text) {
+    return toHex(await crypto.subtle.digest('SHA-256', enc.encode(text)));
+  }
+  function canonicalRecord(rec) {
+    const r = rec || {};
+    return JSON.stringify({
+      id: String(r.id || ''), village: String(r.village || ''), district: String(r.district || ''),
+      category: String(r.category || ''), recipient: String(r.recipient || ''), channel: String(r.channel || ''),
+      amount: Number(r.amount) || 0, submitted_at: String(r.submitted_at || ''),
+    });
+  }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function showResult(ok, title, detail, extra = '') {
+    const el = $('#result');
+    el.innerHTML = `<div class="result ${ok ? 'ok' : 'bad'}"><strong>${esc(title)}</strong><p style="margin:4px 0 0;font-size:12.5px">${esc(detail)}</p>${extra}</div>`;
+  }
+  async function verifyProof(obj, rootOverride) {
+    if (!obj.record) throw new Error('Proof tidak memuat data record.');
+    const proof = Array.isArray(obj.proof) ? obj.proof : [];
+    const root = String(rootOverride || obj.anchor_root || (obj.signed_payload && obj.signed_payload.root) || obj.root || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(root)) throw new Error('Root 64 karakter tidak ada. Isi root pembanding dari receipt anchor.');
+    const canonical = canonicalRecord(obj.record);
+    const recordHash = await sha256(canonical);
+    const prev = String(obj.prev_chain || (obj.index === 0 ? 'GENESIS' : '')).trim();
+    if (!prev) throw new Error('Proof tidak memuat prev_chain.');
+    const leaf = await sha256(prev + '|' + recordHash);
+    let current = leaf;
+    let steps = 0;
+    for (const step of proof) {
+      const sibling = String(step.hash || '').trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(sibling)) throw new Error('Hash sibling tidak valid di proof.');
+      current = step.position === 'left' ? await sha256(sibling + current) : await sha256(current + sibling);
+      steps++;
+    }
+    const valid = current === root;
+    const extra = `<div class="kv"><span>Record</span><span class="mono">${esc(obj.record_id || obj.record.id)}</span><span>Leaf dihitung</span><span class="mono">${esc(leaf)}</span><span>Root dihitung</span><span class="mono">${esc(current)}</span><span>Root pembanding</span><span class="mono">${esc(root)}</span><span>Langkah proof</span><span>${steps} hash (O(log n))</span><span>Canonical JSON</span><span class="mono">${esc(canonical)}</span></div>`;
+    showResult(valid, valid ? 'VALID' : 'DIMANIPULASI', valid ? 'Leaf dan proof path menghasilkan root yang sama dengan pembanding.' : 'Hasil hitung ulang tidak sama dengan root pembanding. Data atau proof sudah berubah.', extra);
+  }
+  async function verifyOneSignature(sig) {
+    if (!sig || !sig.payload_canonical || !sig.signature || !sig.public_key) return { label: 'Tanda tangan', valid: false, note: 'Struktur tanda tangan tidak lengkap.' };
+    try {
+      const key = await crypto.subtle.importKey('jwk', sig.public_key, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, b64ToBytes(sig.signature), enc.encode(sig.payload_canonical));
+      return { label: sig.key_id || sig.alg || 'Tanda tangan', valid: ok, note: ok ? 'Tanda tangan cocok dengan payload.' : 'Tanda tangan tidak cocok dengan payload.' };
+    } catch (err) {
+      return { label: sig.key_id || 'Tanda tangan', valid: false, note: 'Gagal memeriksa: ' + err.message };
+    }
+  }
+  async function verifySignatures(obj) {
+    const sigs = [];
+    if (obj.server_signature) sigs.push(['Tanda tangan server', obj.server_signature]);
+    else if (obj.signature) sigs.push(['Tanda tangan server', obj.signature]);
+    if (obj.witness) sigs.push(['Cosign witness', obj.witness]);
+    if (!sigs.length) throw new Error('JSON tidak memuat tanda tangan.');
+    const results = [];
+    for (const [label, sig] of sigs) {
+      const r = await verifyOneSignature(sig);
+      results.push({ ...r, label: `${label} · ${r.label}` });
+    }
+    const allValid = results.every((r) => r.valid);
+    const extra = `<ul class="sig-list">${results.map((r) => `<li>${r.valid ? '✅' : '❌'} <strong>${esc(r.label)}</strong> — ${esc(r.note)}</li>`).join('')}</ul>${obj.root ? `<div class="kv"><span>Root</span><span class="mono">${esc(obj.root)}</span></div>` : ''}`;
+    showResult(allValid, allValid ? 'TANDA TANGAN VALID' : 'TANDA TANGAN TIDAK VALID', allValid ? 'Payload ditandatangani kunci yang sesuai.' : 'Minimal satu tanda tangan gagal diperiksa.', extra);
+  }
+  async function run() {
+    const status = $('#status');
+    status.textContent = '';
+    let parsed;
+    try {
+      parsed = JSON.parse($('#jsonInput').value.trim());
+    } catch (err) {
+      showResult(false, 'JSON TIDAK VALID', 'Tempel JSON proof atau receipt yang lengkap.');
+      return;
+    }
+    try {
+      const hasProof = parsed && parsed.record && Array.isArray(parsed.proof);
+      const hasSig = parsed && (parsed.signature || parsed.server_signature || parsed.witness);
+      if (hasProof) {
+        await verifyProof(parsed, $('#rootInput').value.trim());
+        const sigObj = parsed.signature || null;
+        if (sigObj) {
+          const sigRes = await verifyOneSignature(sigObj);
+          if (sigRes.valid) status.textContent = 'Tanda tangan pada dokumen ini juga valid.';
+        }
+      } else if (hasSig) {
+        await verifySignatures(parsed);
+      } else {
+        throw new Error('Tidak menemukan proof (record + proof) atau tanda tangan (signature) di JSON.');
+      }
+    } catch (err) {
+      showResult(false, 'GAGAL MEMERIKSA', err.message || String(err));
+    }
+  }
+  async function loadExample() {
+    const status = $('#status');
+    status.textContent = 'Mengambil contoh dari server (butuh koneksi untuk langkah ini)…';
+    try {
+      const ov = await (await fetch('/api/overview')).json();
+      const id = (ov.top_flags && ov.top_flags[0] && ov.top_flags[0].id) || 'DD-2026-000001';
+      const proof = await (await fetch('/api/ledger/proof?record_id=' + encodeURIComponent(id))).json();
+      const bundle = {
+        type: 'verisaka-proof', version: 1, record_id: proof.record.id, record: proof.record,
+        prev_chain: proof.prev_chain, proof: proof.proof, anchor_root: proof.anchor_root,
+        anchored_at: proof.anchored_at, leaf_current: proof.current_leaf, leaf_committed: proof.committed_leaf,
+      };
+      $('#jsonInput').value = JSON.stringify(bundle, null, 2);
+      $('#rootInput').value = proof.anchor_root;
+      status.textContent = 'Contoh proof diisi. Tekan Verifikasi di Browser.';
+    } catch (err) {
+      status.textContent = 'Gagal mengambil contoh: ' + err.message;
+    }
+  }
+  $('#verifyBtn').addEventListener('click', run);
+  $('#exampleBtn').addEventListener('click', loadExample);
+  $('#clearBtn').addEventListener('click', () => {
+    $('#jsonInput').value = '';
+    $('#rootInput').value = '';
+    $('#status').textContent = '';
+    $('#result').innerHTML = '<p class="hint">Belum ada bukti yang diperiksa.</p>';
+  });
+  $('#fileInput').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    $('#jsonInput').value = await file.text();
+    $('#status').textContent = `File ${file.name} dimuat. Tekan Verifikasi di Browser.`;
+  });
+})();
+</script>
+</body>
+</html>

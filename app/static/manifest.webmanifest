@@ -1,0 +1,19 @@
+{
+  "name": "VERISAKA — Verifiable Integrity System & AI AuditWatch",
+  "short_name": "VERISAKA",
+  "description": "Audit data publik anti-manipulasi dengan Merkle Tree, hash-chain, dan AI Anomaly Watchdog.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F3F8F5",
+  "theme_color": "#0B2A20",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "/static/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

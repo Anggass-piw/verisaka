@@ -47,7 +47,15 @@
     tamperMode: 'silent',
     tamperResult: null,
     proofSeq: 0,
-    verify: { loading: false, result: null, error: null },
+    verify: { loading: false, result: null, error: null, version: null },
+    calibration: null,
+    calibrationLoading: false,
+    patterns: null,
+    patternsLoading: false,
+    versions: null,
+    versionsLoading: false,
+    monitor: null,
+    batch: { loading: false, data: null, error: null },
     exp: EXP_DEFAULT(),
     history: loadHistory(),
     pendingFile: null,
@@ -264,7 +272,11 @@
     if (!opts.skipLoad) {
       if (tab === 'audit' && !state.tx.data && !state.tx.loading) loadTransactions();
       if (tab === 'audit' && !state.sim.data && !state.sim.loading && !state.sim.error) loadSimulator();
+      if (tab === 'audit' && !state.calibration && !state.calibrationLoading) loadCalibration();
+      if (tab === 'audit' && !state.patterns && !state.patternsLoading) loadPatterns();
       if (tab === 'merkle' && !state.proof && !state.proofLoading) loadProof();
+      if (tab === 'merkle' && !state.versions && !state.versionsLoading) loadVersions();
+      if (tab === 'merkle') loadMonitor();
       if (tab === 'experiments' && !state.exp.loaded && !state.exp.loading) loadExperiments();
     }
     if (tab === 'verify') {
@@ -723,6 +735,8 @@
     state.proofLoading = true;
     state.proofError = null;
     if (!state.proof) renderMerkleLoading();
+    if (!state.versions && !state.versionsLoading) loadVersions();
+    loadMonitor();
     let url;
     if (recordId) {
       url = `/api/ledger/proof?record_id=${encodeURIComponent(recordId)}`;
@@ -838,16 +852,33 @@
           <span class="anchor-hist-reason">${esc(h.reason || 'Anchor')}</span>
         </div>
       </li>`).join('');
+    const mon = state.monitor;
+    const monitorHtml = mon ? `
+        <div class="monitor-box ${mon.last_check && mon.last_check.intact === false ? 'bad' : 'ok'}">
+          <strong>${icon('activity')} Monitor integritas berkala</strong>
+          <p>${mon.running ? `Aktif · cek setiap ${fmtNum(mon.interval_seconds)} detik` : 'Nonaktif di server ini'}${mon.webhook_configured ? ' · webhook peringatan terpasang' : ' · webhook belum diatur'}</p>
+          <p>${mon.last_check ? `Terakhir diperiksa ${esc(fmtUtcToWib(mon.last_check.checked_at))}: ${mon.last_check.intact ? 'utuh' : `${fmtNum(mon.last_check.mismatch_count)} temuan`}${mon.last_check.alert_sent ? ' · peringatan terkirim' : ''}` : 'Belum ada pemeriksaan tercatat.'}${mon.events && mon.events.length ? ` · ${fmtNum(mon.events.length)} event tercatat` : ''}</p>
+        </div>` : '';
     const anchorCard = `
       <article class="panel anchor-card">
         <div class="anchor-card-head">
           <div><h3>Bukti Anchor &amp; Riwayat</h3><p>Simpan receipt root di luar server. Verifikasi luring memakai root ini agar perubahan data dan anchor di server yang sama tetap terdeteksi.</p></div>
           <span class="anchor-card-icon">${icon('shield')}</span>
         </div>
+        <div class="anchor-sign-meta">
+          <span>Versi <strong>${esc(p.version || '—')}</strong></span>
+          <span>Tanda tangan <strong>${p.anchor_signature ? esc(shortHash(p.anchor_signature.key_id || '', 18, 8)) : '—'}</strong></span>
+          <span>Witness <strong>${p.anchor_witness ? esc(p.anchor_witness.source || 'cosign') : '—'}</strong></span>
+          <span>Buletin <strong>#${p.bulletin_seq == null ? '—' : fmtNum(p.bulletin_seq)}</strong></span>
+        </div>
         <div class="anchor-card-actions">
           <button type="button" class="btn btn-ghost btn-sm" data-action="download-receipt">${icon('download')} Unduh receipt anchor</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="download-bulletin">${icon('download')} Unduh buletin</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="verify-bulletin">${icon('check')} Verifikasi buletin</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="offline-verify">${icon('lock')} Verifikasi luring</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="monitor-check">${icon('rotate')} Periksa integritas sekarang</button>
         </div>
+        ${monitorHtml}
         <div class="anchor-history-title">Riwayat anchor <span>${fmtNum(hist.length)} terbaru</span></div>
         ${historyHtml ? `<ol class="anchor-history">${historyHtml}</ol>` : '<div class="exp-note">Belum ada riwayat anchor.</div>'}
       </article>`;
@@ -1045,7 +1076,15 @@
     state.tamperResult = null;
     state.tamperMode = 'silent';
     state.exp = EXP_DEFAULT();
-    state.verify = { loading: false, result: null, error: null };
+    state.calibration = null;
+    state.calibrationLoading = false;
+    state.patterns = null;
+    state.patternsLoading = false;
+    state.versions = null;
+    state.versionsLoading = false;
+    state.monitor = null;
+    state.batch = { loading: false, data: null, error: null };
+    state.verify = { loading: false, result: null, error: null, version: null };
 
     const search = $('#txSearch');
     if (search) search.value = '';
@@ -1077,6 +1116,8 @@
 
     applyOverview(ov);
     loadSimulator(true);
+    loadCalibration();
+    loadPatterns();
     const tab = opts.tab || 'audit';
     switchTab(tab, { skipLoad: true, keepScroll: true });
     if (tab === 'audit') loadTransactions();
@@ -1219,10 +1260,11 @@
             <button type="button" class="btn btn-sm" data-vaction="download-bundle">${icon('download')} Unduh bukti JSON</button>
             <button type="button" class="btn btn-sm" data-vaction="offline-verify">${icon('lock')} Uji luring</button>
             <button type="button" class="btn btn-sm" data-vaction="copy-link">${icon('link')} Salin tautan</button>
+            <button type="button" class="btn btn-sm" data-vaction="copy-badge">${icon('copy')} Salin kode sematan</button>
             <button type="button" class="btn btn-sm" data-vaction="open-inspector">${icon('tree')} Buka di Inspector</button>
           </div>
           <details class="result-proof-details"><summary>Lihat proof JSON &amp; detail teknis</summary><pre class="result-proof-pre">${esc(bundle)}</pre></details>
-          <div class="result-footnote">Diverifikasi terhadap anchor ${esc(fmtUtcToWib(r.anchored_at))}. Tidak perlu login, tanpa biaya gas, tanpa sinkronisasi node.</div>
+          <div class="result-footnote">Diverifikasi terhadap anchor ${esc(fmtUtcToWib(r.anchored_at))}${r.version ? ` · versi ledger ${esc(r.version)}` : ''}. Tidak perlu login, tanpa biaya gas, tanpa sinkronisasi node.${r.anchor_signature_key_id ? ` Anchor ditandatangani ${esc(r.anchor_signature_key_id)}.` : ''}</div>
         </div>
       </div>`;
   }
@@ -1241,7 +1283,7 @@
     state.verify.loading = true;
     setBtnLoading(btn, true, `${icon('shield')} Memverifikasi…`);
     try {
-      const res = await api('/api/verify', { method: 'POST', body: { record_id: id, hash: hashInput.value.trim() || null } });
+      const res = await api('/api/verify', { method: 'POST', body: { record_id: id, hash: hashInput.value.trim() || null, version: state.verify.version || null } });
       try {
         res.local = await verifyProofLocally({
           record: res.record, prev_chain: res.prev_chain, proof: res.proof, anchor_root: res.anchor_root,
@@ -1272,7 +1314,8 @@
       return false;
     }
     try {
-      const p = await api(`/api/ledger/proof?record_id=${encodeURIComponent(id)}`);
+      const v = state.verify.version ? `&version=${encodeURIComponent(state.verify.version)}` : '';
+      const p = await api(`/api/ledger/proof?record_id=${encodeURIComponent(id)}${v}`);
       input.value = p.record.id;
       $('#verifyHash').value = p.committed_leaf;
       hideVerifyError();
@@ -1298,6 +1341,7 @@
       } catch (err) { /* ignore */ }
     }
     if (!id) { toast('Belum ada record untuk dicontohkan.', 'info'); return; }
+    state.verify.version = null;
     $('#verifyRecordId').value = id;
     $('#verifyHash').value = '';
     hideVerifyError();
@@ -1306,6 +1350,7 @@
 
   async function openVerifierWithRecord(id, opts = {}) {
     switchTab('verify', { keepScroll: true });
+    state.verify.version = opts.version || null;
     $('#verifyRecordId').value = id;
     $('#verifyHash').value = '';
     hideVerifyError();
@@ -2145,7 +2190,8 @@
   }
 
   function copyVerifyLink(recordId) {
-    const url = `${location.origin}${location.pathname}?record=${encodeURIComponent(recordId)}`;
+    const v = state.verify.version ? `&v=${encodeURIComponent(state.verify.version)}` : '';
+    const url = `${location.origin}${location.pathname}?record=${encodeURIComponent(recordId)}${v}`;
     copyText(url, 'Tautan verifikasi disalin.');
   }
 
@@ -2153,6 +2199,25 @@
     try {
       const receipt = await api('/api/anchor/receipt');
       downloadJson(`verisaka_anchor_receipt_${receipt.root.slice(0, 8)}.json`, receipt, 'Receipt anchor diunduh. Simpan di luar server.');
+    } catch (err) {
+      toast(err.message, 'error', 5200);
+    }
+  }
+
+  async function downloadBulletin() {
+    try {
+      const data = await api('/api/anchor/bulletin?limit=500');
+      downloadJson('verisaka_buletin_anchor.json', data, 'Buletin anchor diunduh. File ini adalah log publik append-only.');
+    } catch (err) {
+      toast(err.message, 'error', 5200);
+    }
+  }
+
+  async function verifyBulletin() {
+    try {
+      const res = await api('/api/anchor/bulletin/verify');
+      if (res.valid) toast(`Buletin valid: ${fmtNum(res.entries)} entri, tanda tangan dan rantai root cocok.`, 'success', 3600);
+      else toast(`Buletin bermasalah: ${(res.issues || [])[0] ? res.issues[0].reason : 'tanda tangan tidak cocok.'}`, 'error', 5600);
     } catch (err) {
       toast(err.message, 'error', 5200);
     }
@@ -2235,6 +2300,232 @@
     if (mv) mv.textContent = String(m);
   }
 
+  /* Calibration, collusion patterns, ledger versions, monitor & batch verify */
+  async function loadCalibration() {
+    state.calibrationLoading = true;
+    try {
+      state.calibration = await api('/api/calibration');
+    } catch (err) {
+      state.calibration = { error: err.message };
+    }
+    state.calibrationLoading = false;
+    renderCalibration();
+  }
+
+  function renderCalibration() {
+    const el = $('#calibrationPanel');
+    if (!el) return;
+    const c = state.calibration;
+    if (!c) {
+      el.innerHTML = '<div class="panel-loading"><span class="spinner"></span> Memuat kalibrasi ambang…</div>';
+      return;
+    }
+    if (c.error) {
+      el.innerHTML = `<div class="notice-box">${icon('alert')}<div><strong>Kalibrasi gagal dimuat.</strong> ${esc(c.error)}</div></div>`;
+      return;
+    }
+    const s = c.suggested;
+    const lc = c.label_counts || {};
+    const baselines = c.baselines || [];
+    const baseRows = baselines.map((b) => `<tr><td><strong>${esc(b.category)}</strong></td><td class="num">${fmtRp(b.median_amount)}</td><td class="num">${fmtRp(b.p95_amount)}</td><td class="num">${fmtNum(b.flagged)} (${fmtDec(b.flagged_pct, 1)}%)</td><td class="num">${fmtDec(b.avg_risk_score, 1)}</td></tr>`).join('');
+    const sourceLabel = c.source === 'review' || c.source === 'review_kecil' ? 'hasil review auditor' : c.source === 'ground_truth' ? 'ground truth dataset sintetis' : 'belum ada label';
+    el.innerHTML = `
+      <div class="panel-title-row">
+        <div>
+          <h3>Kalibrasi Ambang &amp; Model Card</h3>
+          <p>Ambang disarankan dihitung dari label yang tersedia (${esc(sourceLabel)}). Baseline kategori membantu menilai apakah nominal wajar.</p>
+        </div>
+        ${s ? `<button type="button" class="btn btn-primary btn-sm" data-cal-action="apply" data-critical="${esc(s.critical)}" data-medium="${esc(s.medium)}">${icon('sliders')} Terapkan ${fmtNum(Math.round(s.critical))} / ${fmtNum(Math.round(s.medium))}</button>` : `<button type="button" class="btn btn-ghost btn-sm" data-cal-action="retry">${icon('rotate')} Muat ulang</button>`}
+      </div>
+      <div class="cal-grid">
+        <div class="cal-card">
+          <span class="cal-label">Label tersedia</span>
+          <strong>${fmtNum(lc.positif || 0)} positif · ${fmtNum(lc.negatif || 0)} negatif</strong>
+          <small>${fmtNum(c.review_log_count || 0)} aksi review tercatat di log bertanda tangan.</small>
+        </div>
+        <div class="cal-card">
+          <span class="cal-label">Ambang sekarang</span>
+          <strong>Kritis ≥ ${fmtNum(Math.round((c.current_thresholds || {}).critical || 75))} · Sedang ≥ ${fmtNum(Math.round((c.current_thresholds || {}).medium || 50))}</strong>
+          <small>${fmtNum((c.current || {}).flagged || 0)} record ditandai.</small>
+        </div>
+        <div class="cal-card">
+          <span class="cal-label">Saran kalibrasi</span>
+          <strong>${s ? `Kritis ≥ ${fmtNum(Math.round(s.critical))} · Sedang ≥ ${fmtNum(Math.round(s.medium))}` : 'Belum tersedia'}</strong>
+          <small>${s ? `F1 ${fmtDec(s.metrics.f1, 2)} · presisi ${fmtDec(s.metrics.precision, 2)} · recall ${fmtDec(s.metrics.recall, 2)}` : esc(c.note || '')}</small>
+        </div>
+      </div>
+      <div class="exp-note">${esc(c.note || '')}</div>
+      <div class="table-scroll-hint"><svg class="icon"><use href="#i-arrow-right"/></svg> Geser tabel baseline bila perlu</div>
+      <div class="table-wrap cal-baseline-wrap">
+        <table class="tx-table cal-table">
+          <thead><tr><th>Kategori</th><th class="num">Median nominal</th><th class="num">P95 nominal</th><th class="num">Ditandai</th><th class="num">Rata-rata skor</th></tr></thead>
+          <tbody>${baseRows || '<tr><td colspan="5">Belum ada data kategori.</td></tr>'}</tbody>
+        </table>
+      </div>
+      <details class="cal-model-card"><summary>Lihat model card &amp; keterbatasan</summary>
+        <p><strong>${esc((c.model_card || {}).name || 'Model')} v${esc((c.model_card || {}).version || '')}</strong> — ${esc((c.model_card || {}).purpose || '')}</p>
+        <p><strong>Ambang awal:</strong> Kritis ≥ ${fmtNum(75)} · Sedang ≥ ${fmtNum(50)}. <strong>Keluaran:</strong> ${esc((c.model_card || {}).output || '')}</p>
+        <ul>${(((c.model_card || {}).limitations) || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+      </details>`;
+  }
+
+  async function loadPatterns() {
+    state.patternsLoading = true;
+    if (!state.patterns && $('#patternsPanel')) renderPatterns();
+    try {
+      state.patterns = await api('/api/patterns');
+    } catch (err) {
+      state.patterns = { error: err.message };
+    }
+    state.patternsLoading = false;
+    renderPatterns();
+  }
+
+  function renderPatterns() {
+    const el = $('#patternsPanel');
+    if (!el) return;
+    const p = state.patterns;
+    if (!p) {
+      el.innerHTML = '<div class="panel-loading"><span class="spinner"></span> Mendeteksi pola kolusi…</div>';
+      return;
+    }
+    if (p.error) {
+      el.innerHTML = `<div class="notice-box">${icon('alert')}<div><strong>Deteksi pola gagal dimuat.</strong> ${esc(p.error)}</div></div>`;
+      return;
+    }
+    const list = p.patterns || [];
+    const chips = (p.by_type || []).map((t) => `<span class="pattern-chip">${esc(t.label)} <strong>${fmtNum(t.count)}</strong></span>`).join('');
+    const cards = list.map((g) => `
+      <div class="pattern-card">
+        <div class="pattern-top"><span class="badge-soft">${esc(g.label)}</span><span class="risk-badge ${RISK_KEYS[g.max_level] || 'rendah'}">${esc(g.max_level)}</span></div>
+        <strong class="pattern-recipient">${esc(g.recipient)}</strong>
+        <small class="pattern-meta">${esc(g.village || 'Lintas desa')}${g.category ? ` · ${esc(g.category)}` : ''} · ${fmtNum(g.count)} transaksi${g.share ? ` · porsi ${fmtDec(g.share * 100, 0)}%` : ''}</small>
+        <div class="pattern-amount">${fmtRp(g.total_amount)}</div>
+        <p class="pattern-reason">${esc(g.reason)}</p>
+        <div class="pattern-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-pattern-action="verify" data-ids="${esc(g.record_ids.join(','))}">${icon('shield')} Verifikasi ${fmtNum(Math.min(g.record_ids.length, 25))} record</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-pattern-action="copy" data-ids="${esc(g.record_ids.join(','))}">${icon('copy')} Salin ID</button>
+        </div>
+      </div>`).join('');
+    el.innerHTML = `
+      <div class="panel-title-row">
+        <div>
+          <h3>Deteksi Pola Kolusi</h3>
+          <p>Pembayaran terpecah, penerima lintas desa, dan konsentrasi vendor. Petunjuk untuk audit manusia, bukan putusan.</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-pattern-action="reload">${icon('rotate')} Deteksi ulang</button>
+      </div>
+      <div class="pattern-summary"><span><strong>${fmtNum(p.totals.groups || 0)}</strong> kelompok</span><span><strong>${fmtNum(p.totals.records_involved || 0)}</strong> record terlibat</span><span><strong>${esc(fmtRpShort(p.totals.amount_involved || 0))}</strong> nilai terlibat</span>${chips}</div>
+      ${cards ? `<div class="pattern-list">${cards}</div>` : '<div class="exp-note">Tidak ada pola mencolok pada dataset ini.</div>'}
+      <div class="exp-note">${esc(p.note || '')}</div>`;
+  }
+
+  async function loadVersions() {
+    state.versionsLoading = true;
+    try {
+      state.versions = await api('/api/versions?limit=50');
+    } catch (err) {
+      state.versions = { error: err.message };
+    }
+    state.versionsLoading = false;
+    renderVersions();
+  }
+
+  function renderVersions() {
+    const el = $('#versionsPanel');
+    if (!el) return;
+    const v = state.versions;
+    if (!v) return;
+    if (v.error) {
+      el.innerHTML = `<div class="panel version-error">${icon('alert')} Gagal memuat versi ledger: ${esc(v.error)}</div>`;
+      return;
+    }
+    const list = v.versions || [];
+    const rows = list.map((x) => `
+      <div class="version-row ${x.active ? 'active' : ''}">
+        <div class="version-main">
+          <strong>${esc(x.version)}${x.active ? ' <span class="badge-soft">Aktif</span>' : ''}</strong>
+          <small>${esc(x.dataset_name || '—')} · ${fmtNum(x.row_count || 0)} record · ${esc(fmtUtcToWib(x.anchored_at))}</small>
+          <small class="mono">${esc(shortHash(x.root, 14, 8))}${x.previous_root ? ` ← ${esc(shortHash(x.previous_root, 10, 6))}` : ' ← genesis'}</small>
+        </div>
+        <div class="version-badges">
+          <span class="pill ${x.signature_valid ? 'ok' : 'bad'}">${icon(x.signature_valid ? 'check' : 'alert')}${x.signature_valid ? 'Tanda tangan' : 'Tanda tangan gagal'}</span>
+          <span class="pill ${x.witness_valid ? 'ok' : 'bad'}">${icon(x.witness_valid ? 'check' : 'alert')}${x.witness_source === 'external' ? 'Witness eksternal' : 'Witness demo'}</span>
+        </div>
+        <div class="version-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-version-action="receipt" data-version="${esc(x.version)}">${icon('download')} Receipt</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-version-action="copy" data-root="${esc(x.root)}">${icon('copy')} Root</button>
+        </div>
+      </div>`).join('');
+    el.innerHTML = `
+      <article class="panel versions-panel">
+        <div class="panel-title-row">
+          <div>
+            <h3>Versi Ledger <span class="badge-soft">append-only</span></h3>
+            <p>Setiap penggantian dataset membuat versi baru dan menyimpan versi lama. QR, proof, dan receipt lama tetap bisa diverifikasi.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" data-version-action="reload">${icon('rotate')} Muat ulang</button>
+        </div>
+        <div class="version-list">${rows || '<div class="exp-note">Belum ada versi tercatat.</div>'}</div>
+      </article>`;
+  }
+
+  async function loadMonitor() {
+    try {
+      const m = await api('/api/monitor/status');
+      const changed = JSON.stringify(m) !== JSON.stringify(state.monitor);
+      state.monitor = m;
+      if (changed && state.proof && state.activeTab === 'merkle') renderMerkle();
+    } catch (err) { /* monitor is optional */ }
+  }
+
+  async function fillBatchTop() {
+    const ta = $('#batchIds');
+    if (!ta) return;
+    try {
+      const data = await api('/api/transactions?page=1&page_size=20&sort=risk');
+      ta.value = (data.items || []).map((it) => it.id).join('\n');
+      toast('20 temuan teratas diisikan ke daftar verifikasi massal.', 'info', 2600);
+    } catch (err) {
+      toast(err.message, 'error', 4600);
+    }
+  }
+
+  async function runBatch() {
+    const ta = $('#batchIds');
+    const out = $('#batchResult');
+    const btn = $('#batchVerifyBtn');
+    if (!ta || !out) return;
+    const ids = ta.value.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+    if (!ids.length) { toast('Isi minimal satu ID record.', 'info'); return; }
+    setBtnLoading(btn, true, 'Memeriksa…');
+    out.innerHTML = '<div class="panel-loading"><span class="spinner"></span> Memeriksa bukti Merkle…</div>';
+    try {
+      const res = await api('/api/verify/batch', { method: 'POST', body: { record_ids: ids, version: state.verify.version || null } });
+      state.batch.data = res;
+      const rows = (res.results || []).map((r) => `<tr>
+        <td class="mono">${esc(r.record_id)}</td>
+        <td><span class="pill ${r.valid ? 'ok' : (r.missing ? 'warn' : 'bad')}">${icon(r.valid ? 'check' : 'alert')}${esc(r.status)}</span></td>
+        <td>${r.risk_level ? esc(r.risk_level) : '—'}</td>
+        <td class="num">${r.risk_score != null ? fmtDec(r.risk_score, 1) : '—'}</td>
+        <td>${esc(r.version || res.version || 'aktif')}</td>
+      </tr>`).join('');
+      out.innerHTML = `
+        <div class="batch-summary">
+          <span><strong>${fmtNum(res.checked)}</strong> diperiksa</span>
+          <span class="ok"><strong>${fmtNum(res.valid)}</strong> valid</span>
+          <span class="bad"><strong>${fmtNum(res.invalid)}</strong> dimanipulasi</span>
+          <span><strong>${fmtNum(res.missing)}</strong> tidak ditemukan</span>
+        </div>
+        <div class="table-wrap"><table class="tx-table batch-table"><thead><tr><th>ID record</th><th>Status</th><th>Risiko</th><th class="num">Skor</th><th>Versi</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      toast(`Verifikasi massal selesai: ${fmtNum(res.valid)} valid, ${fmtNum(res.invalid)} dimanipulasi.`, res.invalid ? 'error' : 'success', 3600);
+    } catch (err) {
+      out.innerHTML = `<div class="notice-box">${icon('alert')}<div><strong>Verifikasi massal gagal.</strong> ${esc(err.message)}</div></div>`;
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  }
+
   /* Review workflow */
   async function saveReview(btn) {
     const id = btn.dataset.id;
@@ -2244,17 +2535,42 @@
     const noteEl = row.querySelector('[data-review-note]');
     const status = statusEl ? statusEl.value : 'baru';
     const note = noteEl ? noteEl.value : '';
+    let actor = 'Auditor';
+    let token = '';
+    try {
+      actor = localStorage.getItem('verisaka_actor') || 'Auditor';
+      token = localStorage.getItem('verisaka_review_token') || '';
+    } catch (err) { /* ignore */ }
+    const putReview = (tok) => api(`/api/reviews/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: tok ? { 'X-Review-Token': tok } : {},
+      body: { status, note, actor },
+    });
     setBtnLoading(btn, true, 'Menyimpan…');
     try {
-      const res = await api(`/api/reviews/${encodeURIComponent(id)}`, { method: 'PUT', body: { status, note } });
+      let res;
+      try {
+        res = await putReview(token);
+      } catch (err) {
+        if (state.config.review_token_required && /token auditor/i.test(err.message || '')) {
+          const entered = window.prompt('Server ini memerlukan token auditor. Masukkan token:');
+          if (!entered) throw err;
+          try { localStorage.setItem('verisaka_review_token', entered); } catch (e) { /* ignore */ }
+          res = await putReview(entered);
+        } else {
+          throw err;
+        }
+      }
       setBtnLoading(btn, false);
-      toast(res.message || 'Tindak lanjut disimpan.', 'success', 3000);
+      toast(`${res.message || 'Tindak lanjut disimpan.'} Tercatat di log review bertanda tangan.`, 'success', 3400);
       const item = state.tx.data && state.tx.data.items.find((it) => it.id === id);
       if (item) {
         item.review_status = res.review.status;
         item.review_note = res.review.note;
       }
       loadTransactions();
+      state.calibration = null;
+      if (state.activeTab === 'audit') loadCalibration();
     } catch (err) {
       setBtnLoading(btn, false);
       toast(err.message, 'error', 5200);
@@ -2291,6 +2607,8 @@
       </tr>`).join('');
     const reviewEntries = Object.entries(r.review_summary || {}).map(([k, v]) => `<li>${esc(REVIEW_LABELS[k] || k)}: <strong>${fmtNum(v)}</strong></li>`).join('');
     const historyRows = (r.anchor_history || []).map((h) => `<tr><td>${esc(fmtUtcToWib(h.anchored_at))}</td><td><code>${esc(h.root)}</code></td><td>${fmtNum(h.row_count || 0)}</td><td>${esc(h.reason || 'Anchor')}</td></tr>`).join('');
+    const patList = (r.patterns && r.patterns.patterns) || [];
+    const patternsHtml = patList.length ? `<h2>Pola kolusi terdeteksi</h2><p class="meta">Petunjuk untuk audit manusia, bukan putusan pelanggaran.</p><table><thead><tr><th>Pola</th><th>Penerima</th><th>Desa</th><th class="num">Nominal</th><th>Alasan</th></tr></thead><tbody>${patList.map((p) => `<tr><td><strong>${esc(p.label)}</strong><br><span>${fmtNum(p.count)} transaksi</span></td><td>${esc(p.recipient)}</td><td>${esc(p.village || '—')}</td><td class="num">${esc(fmtRp(p.total_amount))}</td><td>${esc(p.reason)}</td></tr>`).join('')}</tbody></table>` : '';
     return `<!DOCTYPE html>
 <html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Laporan Audit VERISAKA — ${esc(ds.name || 'Dataset')}</title>
 <style>
@@ -2299,7 +2617,7 @@
 <span class="kicker">VERISAKA · Laporan audit publik</span>
 <h1>${esc(ds.name || 'Dataset')}</h1>
 <p class="meta">${esc(ds.source || '—')} · ${esc(ds.period || '—')} · ${esc(ds.region || '—')} · ${fmtNum(ds.size || 0)} transaksi · ${ds.is_synthetic ? 'Data sintetis demo' : 'Data unggahan'}<br>Laporan dibuat ${esc(fmtUtcToWib(r.generated_at))}</p>
-<div class="box ${integ.intact ? 'ok' : 'bad'}"><h3>${integ.intact ? 'Ledger utuh' : 'Tampering terdeteksi'} · ${fmtNum(integ.checked_rows || 0)} record diperiksa</h3><p>${integ.intact ? 'Merkle Root hasil hitung ulang cocok dengan anchor.' : `${fmtNum(integ.mismatch_count || 0)} record berbeda dari versi yang di-anchor.`}</p><div class="anchor">${esc(anchor.root || '—')}</div><p class="meta">Di-anchor ${esc(fmtUtcToWib(anchor.anchored_at))} · ${esc(anchor.label || 'Anchor publik')}</p></div>
+<div class="box ${integ.intact ? 'ok' : 'bad'}"><h3>${integ.intact ? 'Ledger utuh' : 'Tampering terdeteksi'} · ${fmtNum(integ.checked_rows || 0)} record diperiksa</h3><p>${integ.intact ? 'Merkle Root hasil hitung ulang cocok dengan anchor.' : `${fmtNum(integ.mismatch_count || 0)} record berbeda dari versi yang di-anchor.`}</p><div class="anchor">${esc(anchor.root || '—')}</div><p class="meta">Di-anchor ${esc(fmtUtcToWib(anchor.anchored_at))} · ${esc(anchor.label || 'Anchor publik')}${anchor.version ? ` · versi ledger ${esc(anchor.version)}` : ''}${r.anchor_signature ? ` · ditandatangani ${esc(r.anchor_signature)}` : ''}</p></div>
 <div class="cards">
 <div class="card"><span>Total penyaluran</span><strong>${esc(fmtRpShort(audit.total_amount || 0))}</strong></div>
 <div class="card"><span>Ditandai AI</span><strong>${fmtNum(audit.flagged || 0)}</strong><span>${fmtDec(audit.flagged_pct || 0, 1)}% dari total</span></div>
@@ -2309,6 +2627,7 @@
 <div class="columns"><div><h2>Komposisi risiko</h2><ul><li>Kritis: <strong>${fmtNum(riskCounts.Kritis || 0)}</strong></li><li>Sedang: <strong>${fmtNum(riskCounts.Sedang || 0)}</strong></li><li>Rendah: <strong>${fmtNum(riskCounts.Rendah || 0)}</strong></li></ul><h2>Tindak lanjut</h2>${reviewEntries ? `<ul>${reviewEntries}</ul>` : '<p class="meta">Belum ada status tindak lanjut yang disimpan.</p>'}</div><div><h2>Filter laporan</h2><p>${esc(filterBits.join(' · '))}</p><p>${fmtNum(r.filtered_total || 0)} record cocok; menampilkan ${fmtNum(findings.length)} temuan teratas.</p><h2>Riwayat anchor</h2><table><thead><tr><th>Waktu</th><th>Root</th><th>Record</th><th>Alasan</th></tr></thead><tbody>${historyRows || '<tr><td colspan="4">Belum ada riwayat.</td></tr>'}</tbody></table></div></div>
 <h2>Temuan teratas</h2>
 ${findings.length ? `<table><thead><tr><th>Record</th><th class="num">Nominal</th><th>Waktu</th><th>Risiko</th><th>Alasan utama</th><th>Tindak lanjut</th><th>QR verifikasi</th></tr></thead><tbody>${findingRows}</tbody></table>` : '<p>Tidak ada record yang cocok dengan filter.</p>'}
+${patternsHtml}
 <h2>Cara memeriksa ulang</h2>
 ${topFinding ? `<div class="box verify-box"><span class="qr">${topFinding.qr_svg}</span><div><h3>Verifikasi record teratas: ${esc(topFinding.id)}</h3><p>Pindai QR ini atau buka tautan berikut. Halaman Verifier Publik VERISAKA langsung memeriksa record tersebut.</p><p><a href="${esc(topFinding.verify_url)}" target="_blank" rel="noopener">${esc(topFinding.verify_url)}</a></p></div></div>` : ''}
 <p>Setiap baris temuan memiliki QR dan tautan verifikasi sendiri. Anda juga dapat mengunduh receipt anchor dan memverifikasi proof JSON secara luring di browser dengan root tersebut.</p>
@@ -2624,8 +2943,81 @@ ${topFinding ? `<div class="box verify-box"><span class="qr">${topFinding.qr_svg
       }
       if (action === 'offline-verify') { openOfflineModal(proofBundleFromInspector(p)); return; }
       if (action === 'download-receipt') { downloadAnchorReceipt(); return; }
-      if (action === 'verify-proof') { openVerifierWithRecord(p.record.id, { autoRun: true }); return; }
+      if (action === 'download-bulletin') { downloadBulletin(); return; }
+      if (action === 'verify-bulletin') { verifyBulletin(); return; }
+      if (action === 'verify-proof') { openVerifierWithRecord(p.record.id, { autoRun: true, version: p.version || null }); return; }
+      if (action === 'monitor-check') {
+        act.disabled = true;
+        api('/api/monitor/check', { method: 'POST' })
+          .then((res) => {
+            const r = res.result || {};
+            toast(r.intact ? 'Pemeriksaan selesai: ledger utuh.' : `Pemeriksaan selesai: ${fmtNum(r.mismatch_count || 0)} temuan pada ledger.`, r.intact ? 'success' : 'error', 3600);
+            loadMonitor();
+            loadProof(p.record && p.record.id);
+          })
+          .catch((err) => { toast(err.message, 'error', 4600); act.disabled = false; });
+        return;
+      }
     });
+    const versionsEl = $('#versionsPanel');
+    if (versionsEl) versionsEl.addEventListener('click', async (e) => {
+      const act = e.target.closest('[data-version-action]');
+      if (!act) return;
+      const action = act.dataset.versionAction;
+      if (action === 'reload') { state.versions = null; loadVersions(); return; }
+      if (action === 'copy') { copyText(act.dataset.root || '', 'Root versi disalin.'); return; }
+      if (action === 'receipt') {
+        const v = act.dataset.version;
+        try {
+          const receipt = await api(`/api/anchor/receipt?version=${encodeURIComponent(v)}`);
+          downloadJson(`verisaka_receipt_${v}_${receipt.root.slice(0, 8)}.json`, receipt, `Receipt versi ${v} diunduh.`);
+        } catch (err) { toast(err.message, 'error', 4600); }
+      }
+    });
+    const calEl = $('#calibrationPanel');
+    if (calEl) calEl.addEventListener('click', (e) => {
+      const act = e.target.closest('[data-cal-action]');
+      if (!act) return;
+      if (act.dataset.calAction === 'retry') { state.calibration = null; loadCalibration(); return; }
+      if (act.dataset.calAction === 'apply') {
+        const c = Number(act.dataset.critical);
+        const m = Number(act.dataset.medium);
+        if (!Number.isFinite(c) || !Number.isFinite(m)) return;
+        state.sim.critical = c;
+        state.sim.medium = m;
+        const cEl = $('#simCritical');
+        const mEl = $('#simMedium');
+        if (cEl) cEl.value = String(Math.round(c));
+        if (mEl) mEl.value = String(Math.round(m));
+        readSimInputs();
+        loadSimulator();
+        toast(`Ambang simulator diisi: Kritis ${Math.round(c)} / Sedang ${Math.round(m)}. Data tersimpan tidak berubah.`, 'success', 3600);
+        const sim = $('#simulatorPanel');
+        if (sim) sim.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+    const patEl = $('#patternsPanel');
+    if (patEl) patEl.addEventListener('click', (e) => {
+      const act = e.target.closest('[data-pattern-action]');
+      if (!act) return;
+      const action = act.dataset.patternAction;
+      const ids = (act.dataset.ids || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (action === 'reload') { state.patterns = null; loadPatterns(); return; }
+      if (action === 'copy') { copyText(ids.join('\n'), 'ID record pola disalin.'); return; }
+      if (action === 'verify') {
+        state.verify.version = null;
+        switchTab('verify');
+        const ta = $('#batchIds');
+        if (ta) ta.value = ids.join('\n');
+        const panel = $('#batchPanel');
+        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        runBatch();
+      }
+    });
+    const batchVerifyBtn = $('#batchVerifyBtn');
+    if (batchVerifyBtn) batchVerifyBtn.addEventListener('click', runBatch);
+    const batchFillBtn = $('#batchFillBtn');
+    if (batchFillBtn) batchFillBtn.addEventListener('click', fillBatchTop);
     merkle.addEventListener('change', (e) => {
       if (e.target && e.target.name === 'tamperMode') state.tamperMode = e.target.value;
     });
@@ -2673,6 +3065,13 @@ ${topFinding ? `<div class="box verify-box"><span class="qr">${topFinding.qr_svg
       }
       else if (action === 'offline-verify') { if (window.__verisakaProofBundleObj) openOfflineModal(window.__verisakaProofBundleObj); }
       else if (action === 'copy-link' && r) copyVerifyLink(r.record_id);
+      else if (action === 'copy-badge' && r) {
+        const vq = r.version ? `?version=${encodeURIComponent(r.version)}` : '';
+        const vlink = r.version ? `&v=${encodeURIComponent(r.version)}` : '';
+        const origin = location.origin;
+        const badge = `[![VERISAKA ${r.status}](${origin}/api/badge/${encodeURIComponent(r.record_id)}.svg${vq})](${origin}${location.pathname}?record=${encodeURIComponent(r.record_id)}${vlink})`;
+        copyText(badge, 'Kode sematan badge disalin (Markdown).');
+      }
       else if (action === 'open-inspector' && r) openProofById(r.record_id);
     });
 
@@ -2773,6 +3172,9 @@ ${topFinding ? `<div class="box verify-box"><span class="qr">${topFinding.qr_svg
   }
 
   async function init() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => { /* offline shell optional */ });
+    }
     let savedFx = null;
     try { savedFx = localStorage.getItem('verisaka_fx'); } catch (err) { /* ignore */ }
     const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -2799,8 +3201,12 @@ ${topFinding ? `<div class="box verify-box"><span class="qr">${topFinding.qr_svg
       else if (initial === 'merkle') loadProof();
       else if (initial === 'experiments') loadExperiments();
       loadSimulator();
-      const recordParam = new URLSearchParams(location.search).get('record');
-      if (recordParam) await openVerifierWithRecord(recordParam, { autoRun: true });
+      loadCalibration();
+      loadPatterns();
+      const query = new URLSearchParams(location.search);
+      const recordParam = query.get('record');
+      const versionParam = query.get('v');
+      if (recordParam) await openVerifierWithRecord(recordParam, { autoRun: true, version: versionParam });
     } catch (err) {
       renderFatal(err);
     }

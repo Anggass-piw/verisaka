@@ -5,7 +5,7 @@ Web app prototipe untuk audit data publik (studi kasus: penyaluran Dana Desa) ya
 1. **AI Anomaly Watchdog (pra-commit)** — Hukum Benford (uji chi-square), Isolation Forest, dan aturan audit (mark-up, duplikasi penerima, input tengah malam, nominal bulat besar).
 2. **Hash-Chain + Merkle Tree (pasca-commit)** — kanonikalisasi JSON, SHA-256 per record, hash-chain antar-record, Merkle Root 32 byte yang di-anchor, dan Merkle Proof untuk verifikasi inklusi O(log n).
 
-> Semua data, nama desa, kecamatan, penerima, dan transaksi adalah **fiktif / sintetis** untuk demonstrasi riset. Prototipe ini bukan sistem produksi: anchor disimpan di SQLite yang sama dan endpoint simulasi tampering sengaja mengubah database secara langsung.
+> Semua data, nama desa, kecamatan, penerima, dan transaksi adalah **fiktif / sintetis** untuk demonstrasi riset. Prototipe ini bukan sistem produksi. Anchor kini ditandatangani ECDSA P-256 dan dicatat di buletin append-only, tetapi untuk jaminan penuh root tetap perlu dipublikasikan ke kanal independen (lihat variabel lingkungan di bawah).
 
 ## Menjalankan
 
@@ -23,9 +23,18 @@ Dokumentasi API interaktif tersedia di `http://localhost:3005/api/docs`.
 
 - `VERISAKA_DEMO_MODE=1` mengaktifkan aksi ubah data: **Simulasi Tampering**, **Generate Data**, **Impor CSV**, dan **Pulihkan Data Bersih**. Tanpa flag ini, endpoint tersebut menjawab `403` dan tombolnya dinonaktifkan di UI dengan pemberitahuan.
 - `VERISAKA_ADMIN_TOKEN` (opsional) mewajibkan header `X-Admin-Token` untuk aksi ubah data.
+- `VERISAKA_REVIEW_TOKEN` (opsional) mewajibkan header `X-Review-Token` untuk mengubah tindak lanjut temuan. Token dapat dimasukkan lewat dialog saat menyimpan review di UI.
 - Endpoint ubah data dibatasi 30 permintaan per menit per alamat IP.
-- `GET /api/config` memberi tahu UI apakah mode demo aktif dan apakah token admin diperlukan.
+- `GET /api/config` memberi tahu UI apakah mode demo aktif, token admin diperlukan, dan token review diperlukan.
 - Tindak lanjut temuan (`PUT /api/reviews/{id}`) tetap boleh dipakai saat mode demo nonaktif karena tidak mengubah data ledger.
+
+### Kanal independen, witness, dan monitor
+
+- `VERISAKA_DATA_DIR` — lokasi data (default `./data`). Kunci ECDSA dibuat di `data/keys/` dan buletin append-only di `data/bulletin.jsonl`.
+- `VERISAKA_WITNESS_URL` (opsional) — URL witness eksternal. Server mengirim payload anchor dan menerima balasan `{signature, public_key, ...}`. Tanpa ini, demo memakai kunci witness terpisah di server yang sama dan menandainya `demo-witness`.
+- `VERISAKA_BULLETIN_WEBHOOK` (opsional) — URL webhook untuk meneruskan setiap entri buletin ke kanal publik eksternal.
+- `VERISAKA_ALERT_WEBHOOK` (opsional) — URL webhook yang menerima peringatan saat monitor integritas menemukan ledger rusak atau pulih.
+- `VERISAKA_MONITOR_INTERVAL` — interval monitor integritas dalam detik (default `60`; `0` menonaktifkan).
 
 ## Antarmuka Glass Horizon
 
@@ -98,6 +107,18 @@ Palet perintah memuat 17 aksi: pindah tab, cari transaksi, verifikasi record con
 
 > Untuk dataset unggahan pengguna (tanpa label ground truth), ablation study dan grafik Benford normal/manipulasi tidak tersedia; matriks tamper dan benchmark latensi tetap berjalan.
 
+### 5. Kepercayaan, riwayat, dan tindak lanjut lanjutan
+- **Tanda tangan anchor** — setiap anchor ditandatangani ECDSA P-256 (SHA-256) oleh kunci server dan di-cosign witness. Receipt anchor, laporan, dan buletin memuat tanda tangan yang bisa diperiksa di server (`POST /api/trust/verify-signature`) atau di browser pada verifier luring. Kunci publik dan sidik jari tersedia di `GET /api/trust`.
+- **Buletin append-only & publikasi** — anchor masuk ke `data/bulletin.jsonl` berurutan dengan `previous_root` dan `bulletin_seq`. `GET /api/anchor/bulletin` mengembalikan entri, `GET /api/anchor/bulletin/verify` memeriksa urutan, rantai root, tanda tangan server, dan cosign witness. Webhook eksternal dan witness eksternal dapat diatur lewat variabel lingkungan.
+- **Versi ledger append-only** — mengganti dataset (generate/impor/reset) tidak menghapus versi lama. Versi lama diarsipkan di `archive_transactions`, setiap versi punya `root` dan `previous_root`, dan verifikasi bisa memakai `version` (mis. `POST /api/verify` dengan `{"record_id": "...", "version": "v1"}` atau `?v=v1` pada tautan QR). Daftar versi di `GET /api/versions` dan tampil di Merkle Inspector.
+- **Verifier luring mandiri & PWA** — halaman `/verifier-offline` memeriksa proof Merkle dan tanda tangan ECDSA sepenuhnya di browser tanpa server. Service worker (`/sw.js`) dan manifest menyimpan shell aplikasi agar halaman verifier tetap bisa dibuka luring; permintaan API tidak pernah di-cache.
+- **Jejak review bertanda tangan** — setiap perubahan tindak lanjut dicatat append-only di `review_log` dengan hash-chain dan tanda tangan. `GET /api/reviews/log` menampilkan riwayat, `GET /api/reviews/verify` memeriksa keutuhan rantai dan tanda tangannya.
+- **Kalibrasi ambang adaptif & model card** — `GET /api/calibration` memakai label dari review auditor (`tindak_lanjut` = positif, `false_positive` = negatif); bila belum cukup, memakai ground truth dataset sintetis. Endpoint menyarankan ambang Kritis/Sedang terbaik (F1), menghitung baseline nominal per kategori (median, P95, rata-rata skor), dan menyertakan model card beserta keterbatasannya. Tombol **Terapkan** mengisi simulator tanpa mengubah data tersimpan.
+- **Monitor integritas berkala + notifikasi** — thread latar memeriksa integritas sesuai interval, mencatat event perubahan di `integrity_events`, dan mengirim peringatan ke `VERISAKA_ALERT_WEBHOOK`. Status dan riwayat ada di `GET /api/monitor/status`; `POST /api/monitor/check` menjalankan pemeriksaan manual. UI menampilkan status monitor di Merkle Inspector.
+- **Verifikasi massal & badge sematan** — `POST /api/verify/batch` memeriksa hingga 200 ID sekaligus (opsional per versi) dan UI punya panel verifikasi massal. `GET /api/badge/{id}.svg` menghasilkan badge status VALID/DIMANIPULASI yang bisa disematkan; tombol **Salin kode sematan** di hasil verifikasi menyalin Markdown badge + tautan.
+- **Tampilan warga per desa** — halaman `/warga` dan API `GET /api/public/villages` + `GET /api/public/villages/{nama}` menampilkan ringkasan per desa dengan bahasa sederhana: total dana, jumlah transaksi ditandai AI, status tindak lanjut, dan rincian temuan.
+- **Deteksi pola kolusi** — `GET /api/patterns` dan panel di Audit AI mendeteksi tiga pola: pembayaran terpecah (penerima + kategori sama, banyak transaksi dalam 45 hari), jaringan penerima (satu penerima di beberapa desa/kategori), dan konsentrasi vendor (porsi tinggi dalam satu desa). Pola juga masuk ke laporan HTML sebagai petunjuk audit manusia.
+
 ## Format CSV
 
 ```csv
@@ -123,7 +144,12 @@ app/
   evaluation.py     metrik evaluasi & ablation study
   experiments.py    benchmark latensi, matriks tamper, ringkasan eksperimen
   csv_import.py     parser CSV upload
-  static/           index.html, styles.css, glass.css, app.js, favicon.svg
+  trust.py          kunci ECDSA, tanda tangan, buletin append-only, witness cosign
+  insights.py       versi ledger, kalibrasi ambang, tampilan warga, verifikasi massal
+  patterns.py       deteksi pola kolusi (split payment, jaringan, konsentrasi)
+  monitor.py        monitor integritas berkala + webhook peringatan
+  static/           index.html, styles.css, glass.css, app.js, favicon.svg,
+                    warga.html, verifier-offline.html, sw.js, manifest.webmanifest
 data/               dibuat saat runtime: verisaka.db, snapshot.json
 requirements.txt
 ```
@@ -138,7 +164,8 @@ requirements.txt
 
 ## Catatan keterbatasan
 
-- Anchor dan data berada di database SQLite yang sama. Receipt anchor dan verifikasi luring membantu mendeteksi perubahan bila root disimpan di luar server, tetapi publikasi root ke kanal independen (buletin, situs resmi, atau multi-pihak) tetap diperlukan untuk jaminan penuh.
+- Data ledger dan buletin lokal berada di server demo yang sama. Tanda tangan memakai kunci di `data/keys/`, cosign witness bawaan adalah kunci terpisah di server yang sama (`demo-witness`). Untuk jaminan penuh, atur `VERISAKA_WITNESS_URL` ke pihak independen dan teruskan buletin ke kanal publik lewat `VERISAKA_BULLETIN_WEBHOOK`; buletin dapat diunduh dan diverifikasi luring.
+- Bila dataset diganti, versi lama tersimpan di arsip dan tetap dapat diverifikasi lewat parameter `version`. Arsip ini tumbuh seiring jumlah penggantian dataset; untuk produksi, arsip perlu kebijakan retensi dan penyimpanan terpisah.
 - Aturan audit dan ambang risiko dikalibrasi untuk dataset sintetis demo. Dataset nyata memerlukan validasi dan penyesuaian ambang.
 - `POST /api/ledger/tamper` adalah endpoint demonstrasi untuk mengubah data langsung di SQLite. Endpoint ini, bersama generate, impor, dan reset, terkunci secara default dan hanya aktif dengan `VERISAKA_DEMO_MODE=1`; jangan aktifkan di lingkungan produksi.
 - Waktu benchmark bergantung pada perangkat server dan merupakan hasil pengukuran langsung, bukan angka tetap.

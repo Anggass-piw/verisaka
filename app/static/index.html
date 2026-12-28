@@ -12,6 +12,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/glass.css">
+  <link rel="manifest" href="/manifest.webmanifest">
 </head>
 <body>
 
@@ -124,6 +125,14 @@
         <span class="nav-text">Tur demo</span>
         <span class="nav-badge">60 dtk</span>
       </button>
+      <a class="nav-item" href="/warga" target="_blank" rel="noopener">
+        <svg class="icon"><use href="#i-eye"/></svg>
+        <span class="nav-text">Tampilan warga</span>
+      </a>
+      <a class="nav-item" href="/verifier-offline" target="_blank" rel="noopener">
+        <svg class="icon"><use href="#i-lock"/></svg>
+        <span class="nav-text">Verifier luring</span>
+      </a>
     </div>
 
     <div class="side-spacer"></div>
@@ -242,12 +251,20 @@
               </div>
               <div class="sim-control">
                 <label for="simMedium">Ambang Ditandai <strong id="simMediumVal">50</strong></label>
-                <input type="range" id="simMedium" min="10" max="74" value="50" step="1">
+                <input type="range" id="simMedium" min="10" max="94" value="50" step="1">
                 <small>Skor di antara kedua ambang masuk risiko Sedang.</small>
               </div>
             </div>
             <div class="sim-results" id="simResults"><div class="panel-loading"><span class="spinner"></span> Menghitung simulasi…</div></div>
           </div>
+        </article>
+
+        <article class="panel calibration-panel" id="calibrationPanel">
+          <div class="panel-loading"><span class="spinner"></span> Memuat kalibrasi ambang &amp; baseline kategori…</div>
+        </article>
+
+        <article class="panel patterns-panel" id="patternsPanel">
+          <div class="panel-loading"><span class="spinner"></span> Mendeteksi pola kolusi…</div>
         </article>
 
         <article class="panel table-panel">
@@ -327,6 +344,7 @@
 
       <!-- ============ TAB: MERKLE INSPECTOR ============ -->
       <section class="tab-panel" id="tab-merkle" aria-label="Merkle Inspector">
+        <div id="versionsPanel"></div>
         <div id="merkleView">
           <div class="panel panel-loading tall"><span class="spinner"></span> Memuat pohon Merkle…</div>
         </div>
@@ -360,6 +378,7 @@
             <div class="verify-local-note"><svg class="icon"><use href="#i-check"/></svg><span>Setelah server menjawab, bukti Merkle dihitung ulang langsung di browser ini.</span></div>
             <div class="verify-extra-actions">
               <button type="button" class="btn btn-ghost btn-sm" id="verifyOfflineBtn"><svg class="icon"><use href="#i-lock"/></svg> Verifikasi proof luring (JSON)</button>
+              <a class="btn btn-ghost btn-sm" href="/verifier-offline" target="_blank" rel="noopener"><svg class="icon"><use href="#i-download"/></svg> Buka verifier luring mandiri</a>
             </div>
             <div class="verify-error" id="verifyError" hidden></div>
             <div class="verify-history">
@@ -406,6 +425,21 @@
             <div id="verifyResult" hidden></div>
           </section>
         </div>
+
+        <article class="panel batch-panel" id="batchPanel">
+          <div class="panel-title-row">
+            <div>
+              <h3>Verifikasi massal &amp; kode sematan</h3>
+              <p>Tempel beberapa ID record (satu per baris atau pisahkan dengan koma). Pemeriksaan tetap memakai bukti Merkle O(log n) per record.</p>
+            </div>
+            <div class="batch-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="batchFillBtn"><svg class="icon"><use href="#i-target"/></svg> Isi 20 temuan teratas</button>
+              <button type="button" class="btn btn-primary btn-sm" id="batchVerifyBtn"><svg class="icon"><use href="#i-shield"/></svg> Verifikasi semua</button>
+            </div>
+          </div>
+          <textarea id="batchIds" rows="3" spellcheck="false" placeholder="DD-2026-000001&#10;DD-2026-000318"></textarea>
+          <div id="batchResult" class="batch-result"></div>
+        </article>
       </section>
 
       <!-- ============ TAB: EKSPERIMEN ============ -->

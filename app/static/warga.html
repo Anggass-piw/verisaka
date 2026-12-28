@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#0B2A20">
+<title>VERISAKA — Transparansi Dana Desa untuk Warga</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<style>
+  * { box-sizing: border-box; }
+  :root { --green: #0B3B2C; --green-2: #1D6A4D; --gold: #F2C76B; --ink: #12261f; --muted: #5d7068; --line: #d7e2dc; --bg: #f2f7f3; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.55; }
+  header { background: linear-gradient(135deg, #0B2A20, #145742); color: #F7F2E4; padding: 28px 20px 24px; }
+  header .wrap, main { max-width: 1040px; margin: 0 auto; }
+  header small { display: block; color: var(--gold); text-transform: uppercase; letter-spacing: .14em; font-size: 11px; font-weight: 700; }
+  header h1 { margin: 6px 0 8px; font-size: 27px; line-height: 1.2; }
+  header p { margin: 0; max-width: 720px; color: #d5e8df; font-size: 13.5px; }
+  header nav { margin-top: 14px; display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; }
+  header nav a { color: #F7F2E4; }
+  main { padding: 20px 20px 64px; }
+  .notice { background: #fff7e3; border: 1px solid #ead39a; color: #5d4411; border-radius: 14px; padding: 12px 14px; font-size: 12.5px; margin-bottom: 16px; }
+  .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .sum-card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+  .sum-card span { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 700; }
+  .sum-card strong { display: block; font-size: 22px; margin-top: 4px; color: var(--green); }
+  .sum-card small { color: var(--muted); font-size: 11.5px; }
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+  .toolbar input { flex: 1 1 260px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; font-size: 13px; }
+  .toolbar select { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; font-size: 13px; background: #fff; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .v-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 16px; cursor: pointer; transition: transform .15s ease, box-shadow .15s ease; text-align: left; }
+  .v-card:hover { transform: translateY(-2px); box-shadow: 0 16px 34px -22px rgba(11, 59, 44, .45); }
+  .v-card:focus-visible { outline: 3px solid #1D6A4D; outline-offset: 2px; }
+  .v-top { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+  .v-card h2 { margin: 0; font-size: 17px; }
+  .v-card .district { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .status { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 3px 9px; font-size: 10.5px; font-weight: 800; white-space: nowrap; }
+  .status.aman { background: #e5f4ec; color: #116149; }
+  .status.perlu_dicek { background: #fdeceb; color: #9c332c; }
+  .status.ditindaklanjuti { background: #fff3d9; color: #7a5710; }
+  .v-amount { margin: 10px 0 4px; font-size: 20px; font-weight: 800; color: var(--green); }
+  .v-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .v-bar { height: 7px; background: #e9f1ed; border-radius: 999px; overflow: hidden; margin-top: 10px; }
+  .v-bar span { display: block; height: 100%; background: linear-gradient(90deg, #E3B45F, #B43F38); border-radius: 999px; }
+  .empty { grid-column: 1 / -1; text-align: center; padding: 34px; color: var(--muted); background: #fff; border: 1px dashed var(--line); border-radius: 16px; }
+  .drawer-backdrop { position: fixed; inset: 0; background: rgba(4, 20, 14, .55); display: none; align-items: flex-end; justify-content: center; z-index: 40; padding: 0; }
+  .drawer-backdrop.open { display: flex; }
+  .drawer { background: #fff; width: min(760px, 100%); max-height: 88vh; overflow: auto; border-radius: 20px 20px 0 0; padding: 20px; }
+  @media (min-width: 720px) { .drawer-backdrop { align-items: center; padding: 24px; } .drawer { border-radius: 20px; } }
+  .drawer-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+  .drawer-head h2 { margin: 0; font-size: 21px; }
+  .close-btn { border: 1px solid var(--line); background: #f8fbf9; border-radius: 10px; padding: 7px 11px; cursor: pointer; font: inherit; font-weight: 700; }
+  .kv { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+  .kv div { background: #f7faf8; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+  .kv span { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
+  .kv strong { font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid #e4ece8; vertical-align: top; }
+  th { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
+  .num { text-align: right; white-space: nowrap; }
+  .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; background: #eef5f1; }
+  .badge.Kritis { background: #fdeceb; color: #9c332c; }
+  .badge.Sedang { background: #fff3d9; color: #7a5710; }
+  .hint { color: var(--muted); font-size: 12px; }
+  footer { margin-top: 26px; color: var(--muted); font-size: 11.5px; text-align: center; }
+  @media (max-width: 760px) { .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid { grid-template-columns: 1fr; } .kv { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <small>VERISAKA · Tampilan warga</small>
+    <h1>Dana desa, bisa dicek siapa saja.</h1>
+    <p>Halaman ini menjelaskan hasil audit dengan bahasa sederhana. Pilih desa untuk melihat berapa dana yang tercatat, berapa transaksi yang ditandai AI, dan apa tindak lanjutnya.</p>
+    <nav><a href="/">Aplikasi audit lengkap</a><a href="/verifier-offline">Verifier luring</a></nav>
+  </div>
+</header>
+<main>
+  <div class="notice">
+    Semua data di halaman ini adalah data sintetis untuk demo. Skor AI adalah petunjuk untuk diperiksa manusia, bukan bukti pelanggaran. Data yang sudah dikunci punya sidik jari digital (Merkle Root) yang bisa dicek ulang.
+  </div>
+  <div class="summary" id="summary"></div>
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Cari nama desa atau kecamatan…" aria-label="Cari desa">
+    <select id="filter" aria-label="Filter status">
+      <option value="all">Semua status</option>
+      <option value="perlu_dicek">Perlu dicek</option>
+      <option value="ditindaklanjuti">Sudah ditindaklanjuti</option>
+      <option value="aman">Aman</option>
+    </select>
+  </div>
+  <div class="grid" id="grid"><div class="empty">Memuat data desa…</div></div>
+  <footer>VERISAKA — Verifiable Integrity System &amp; AI AuditWatch · <span id="anchorLine"></span></footer>
+</main>
+
+<div class="drawer-backdrop" id="drawerBackdrop" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+  <div class="drawer" id="drawer">
+    <div class="drawer-head">
+      <div><h2 id="drawerTitle">Detail desa</h2><div class="hint" id="drawerDistrict"></div></div>
+      <button type="button" class="close-btn" id="drawerClose">Tutup</button>
+    </div>
+    <div id="drawerBody"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  const fmtRp = (v) => 'Rp ' + Math.round(Number(v) || 0).toLocaleString('id-ID');
+  const fmtRpShort = (v) => {
+    const n = Number(v) || 0;
+    if (n >= 1e12) return 'Rp ' + (n / 1e12).toLocaleString('id-ID', { maximumFractionDigits: 2 }) + ' triliun';
+    if (n >= 1e9) return 'Rp ' + (n / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 2 }) + ' miliar';
+    if (n >= 1e6) return 'Rp ' + (n / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' juta';
+    return fmtRp(n);
+  };
+  const fmtNum = (v) => (Number(v) || 0).toLocaleString('id-ID');
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const STATUS_LABEL = { aman: 'Aman', perlu_dicek: 'Perlu dicek', ditindaklanjuti: 'Ditindaklanjuti' };
+  const REVIEW_LABEL = { baru: 'Baru', ditinjau: 'Sedang ditinjau', tindak_lanjut: 'Ditindaklanjuti', false_positive: 'Bukan masalah (false positive)' };
+  let villageData = [];
+
+  function renderSummary(totals, dataset) {
+    $('#summary').innerHTML = `
+      <div class="sum-card"><span>Desa</span><strong>${fmtNum(totals.villages)}</strong><small>${esc(dataset && dataset.region ? dataset.region : 'Wilayah demo')}</small></div>
+      <div class="sum-card"><span>Total dana tercatat</span><strong>${esc(fmtRpShort(totals.amount))}</strong><small>${fmtNum(totals.transactions)} transaksi</small></div>
+      <div class="sum-card"><span>Ditandai AI</span><strong>${fmtNum(totals.flagged)}</strong><small>perlu diperiksa manusia</small></div>
+      <div class="sum-card"><span>Ditindaklanjuti</span><strong>${fmtNum(totals.follow_up)}</strong><small>temuan sudah diteruskan</small></div>`;
+  }
+
+  function renderGrid() {
+    const q = $('#search').value.trim().toLowerCase();
+    const f = $('#filter').value;
+    const items = villageData.filter((v) => {
+      if (f !== 'all' && v.status !== f) return false;
+      if (!q) return true;
+      return `${v.village} ${v.district}`.toLowerCase().includes(q);
+    });
+    const grid = $('#grid');
+    if (!items.length) {
+      grid.innerHTML = '<div class="empty">Tidak ada desa yang cocok dengan pencarian.</div>';
+      return;
+    }
+    grid.innerHTML = items.map((v) => `
+      <button type="button" class="v-card" data-village="${esc(v.village)}">
+        <div class="v-top">
+          <div><h2>${esc(v.village)}</h2><div class="district">${esc(v.district)}</div></div>
+          <span class="status ${esc(v.status)}">${esc(STATUS_LABEL[v.status] || v.status)}</span>
+        </div>
+        <div class="v-amount">${esc(fmtRpShort(v.total_amount))}</div>
+        <div class="v-meta"><span>${fmtNum(v.total)} transaksi</span><span>${fmtNum(v.flagged)} ditandai AI</span><span>${fmtNum(v.follow_up)} ditindaklanjuti</span></div>
+        <div class="v-bar" aria-hidden="true"><span style="width:${Math.min(100, v.flagged_pct)}%"></span></div>
+        <div class="v-meta"><span>${esc(v.status_text)}</span></div>
+      </button>`).join('');
+  }
+
+  async function openVillage(name) {
+    const backdrop = $('#drawerBackdrop');
+    const body = $('#drawerBody');
+    $('#drawerTitle').textContent = name;
+    $('#drawerDistrict').textContent = 'Memuat detail…';
+    body.innerHTML = '<p class="hint">Memuat…</p>';
+    backdrop.classList.add('open');
+    try {
+      const d = await (await fetch('/api/public/villages/' + encodeURIComponent(name))).json();
+      if (d.detail) throw new Error(d.detail);
+      const v = d.village || {};
+      $('#drawerDistrict').textContent = v.district || '';
+      const cats = (d.categories || []).map((c) => `<tr><td>${esc(c.category)}</td><td class="num">${fmtRp(c.amount)}</td><td class="num">${fmtNum(c.count)}</td><td class="num">${fmtNum(c.flagged)}</td></tr>`).join('');
+      const findings = (d.findings || []).map((f) => `<tr><td><strong>${esc(f.category)}</strong><br><span class="hint">${esc(f.recipient)}</span></td><td class="num">${fmtRp(f.amount)}</td><td><span class="badge ${esc(f.risk_level)}">${esc(f.risk_level)}</span></td><td>${esc(REVIEW_LABEL[f.review_status] || f.review_status || 'Baru')}</td></tr>`).join('');
+      body.innerHTML = `
+        <div class="kv">
+          <div><span>Total dana</span><strong>${fmtRpShort(v.total_amount || 0)}</strong></div>
+          <div><span>Ditandai AI</span><strong>${fmtNum(v.flagged || 0)} dari ${fmtNum(v.total || 0)}</strong></div>
+          <div><span>Sudah ditindaklanjuti</span><strong>${fmtNum(v.follow_up || 0)}</strong></div>
+        </div>
+        <p class="hint">${esc(d.explanation || '')}</p>
+        <h3>Kategori pengeluaran</h3>
+        <table><thead><tr><th>Kategori</th><th class="num">Nominal</th><th class="num">Transaksi</th><th class="num">Ditandai</th></tr></thead><tbody>${cats || '<tr><td colspan="4">Belum ada data.</td></tr>'}</tbody></table>
+        <h3>Transaksi yang ditandai AI</h3>
+        ${findings ? `<table><thead><tr><th>Penerima &amp; kategori</th><th class="num">Nominal</th><th>Risiko</th><th>Tindak lanjut</th></tr></thead><tbody>${findings}</tbody></table>` : '<p class="hint">Tidak ada transaksi yang ditandai AI di desa ini.</p>'}
+        <p class="hint" style="margin-top:14px">Ingin memastikan data tidak berubah? Buka <a href="/" target="_blank" rel="noopener">aplikasi audit</a> lalu menu Verifier Publik, atau pakai <a href="/verifier-offline" target="_blank" rel="noopener">verifier luring</a>.</p>`;
+    } catch (err) {
+      body.innerHTML = `<p class="hint">Gagal memuat detail: ${esc(err.message)}</p>`;
+    }
+  }
+
+  async function init() {
+    try {
+      const data = await (await fetch('/api/public/villages')).json();
+      villageData = data.villages || [];
+      renderSummary(data.totals || {}, data.dataset || {});
+      renderGrid();
+      if (data.anchor && data.anchor.root) {
+        $('#anchorLine').textContent = 'Root ledger ' + data.anchor.root.slice(0, 16) + '…';
+      }
+    } catch (err) {
+      $('#grid').innerHTML = `<div class="empty">Gagal memuat data: ${esc(err.message)}. Pastikan server VERISAKA berjalan.</div>`;
+    }
+  }
+  $('#search').addEventListener('input', renderGrid);
+  $('#filter').addEventListener('change', renderGrid);
+  $('#grid').addEventListener('click', (e) => {
+    const card = e.target.closest('[data-village]');
+    if (card) openVillage(card.dataset.village);
+  });
+  $('#drawerClose').addEventListener('click', () => $('#drawerBackdrop').classList.remove('open'));
+  $('#drawerBackdrop').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) e.currentTarget.classList.remove('open'); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#drawerBackdrop').classList.remove('open'); });
+  init();
+})();
+</script>
+</body>
+</html>

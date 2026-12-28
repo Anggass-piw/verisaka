@@ -5,6 +5,7 @@ import json
 import os
 import random
 import sqlite3
+import statistics
 import threading
 import time
 import uuid
@@ -12,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import trust
 from .ai import analyze
 from .crypto import (
     GENESIS,
@@ -176,6 +178,66 @@ CREATE TABLE IF NOT EXISTS transactions (
 CREATE INDEX IF NOT EXISTS idx_tx_risk ON transactions(risk_level);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category);
 CREATE INDEX IF NOT EXISTS idx_tx_score ON transactions(risk_score);
+CREATE TABLE IF NOT EXISTS dataset_versions (
+    version TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    dataset_id TEXT,
+    dataset_name TEXT,
+    root TEXT NOT NULL,
+    previous_root TEXT,
+    anchored_at TEXT NOT NULL,
+    row_count INTEGER NOT NULL,
+    tree_height INTEGER,
+    reason TEXT,
+    active INTEGER NOT NULL DEFAULT 0,
+    signature_json TEXT,
+    witness_json TEXT,
+    bulletin_seq INTEGER,
+    payload_json TEXT
+);
+CREATE TABLE IF NOT EXISTS archive_transactions (
+    version_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    id TEXT NOT NULL,
+    village TEXT NOT NULL,
+    district TEXT NOT NULL,
+    category TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    submitted_at TEXT NOT NULL,
+    record_hash TEXT NOT NULL,
+    prev_hash TEXT NOT NULL,
+    chain_hash TEXT NOT NULL,
+    risk_score REAL NOT NULL,
+    risk_level TEXT NOT NULL,
+    anomaly_type TEXT NOT NULL DEFAULT '',
+    is_injected INTEGER NOT NULL DEFAULT 0,
+    components_json TEXT NOT NULL,
+    reasons_json TEXT NOT NULL,
+    PRIMARY KEY (version_id, idx)
+);
+CREATE TABLE IF NOT EXISTS review_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT 'auditor',
+    created_at TEXT NOT NULL,
+    prev_hash TEXT NOT NULL,
+    entry_hash TEXT NOT NULL,
+    signature_json TEXT
+);
+CREATE TABLE IF NOT EXISTS integrity_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    checked_at TEXT NOT NULL,
+    intact INTEGER NOT NULL,
+    mismatch_count INTEGER NOT NULL DEFAULT 0,
+    root_current TEXT,
+    anchor_root TEXT,
+    notified INTEGER NOT NULL DEFAULT 0,
+    detail_json TEXT
+);
 """
 
 
@@ -301,7 +363,52 @@ def ingest_rows(
     with _WRITE_LOCK:
         conn = _connect()
         try:
+            active = conn.execute("SELECT * FROM dataset_versions WHERE active = 1 ORDER BY seq DESC LIMIT 1").fetchone()
+            last_ver = conn.execute("SELECT seq, root FROM dataset_versions ORDER BY seq DESC LIMIT 1").fetchone()
+            seq = (last_ver["seq"] if last_ver else 0) + 1
+            version = f"v{seq}"
+            previous_root = last_ver["root"] if last_ver else None
+            anchor_payload = {
+                "version": version,
+                "seq": seq,
+                "root": root,
+                "previous_root": previous_root,
+                "anchored_at": anchored_at,
+                "dataset_id": dataset_meta.get("id"),
+                "dataset_name": dataset_meta.get("name"),
+                "row_count": len(cleaned),
+                "tree_height": len(levels) - 1,
+                "reason": anchor_reason,
+            }
+            try:
+                pub = trust.publish_anchor(anchor_payload)
+            except Exception as exc:  # never block anchoring because publication failed
+                pub = {
+                    "bulletin_seq": None,
+                    "payload": {**anchor_payload, "bulletin_seq": None},
+                    "signature": trust.sign_object(anchor_payload),
+                    "witness": None,
+                    "error": str(exc),
+                }
+            signed_payload = pub.get("payload") or anchor_payload
+            archive_cols = (
+                "version_id, idx, id, village, district, category, recipient, channel, amount, submitted_at, "
+                "record_hash, prev_hash, chain_hash, risk_score, risk_level, anomaly_type, is_injected, "
+                "components_json, reasons_json"
+            )
+            source_cols = (
+                "idx, id, village, district, category, recipient, channel, amount, submitted_at, "
+                "record_hash, prev_hash, chain_hash, risk_score, risk_level, anomaly_type, is_injected, "
+                "components_json, reasons_json"
+            )
             with conn:
+                if active:
+                    conn.execute(
+                        f"INSERT OR IGNORE INTO archive_transactions ({archive_cols}) "
+                        f"SELECT ?, {source_cols} FROM transactions",
+                        (active["version"],),
+                    )
+                    conn.execute("UPDATE dataset_versions SET active = 0 WHERE version = ?", (active["version"],))
                 conn.execute("DELETE FROM transactions")
                 conn.execute("DELETE FROM anchors")
                 conn.execute("DELETE FROM reviews")
@@ -313,14 +420,28 @@ def ingest_rows(
                     insert_rows,
                 )
                 conn.execute(
-                    "INSERT INTO anchors(root, anchored_at, label) VALUES (?, ?, ?)",
-                    (root, anchored_at, f"Anchor publik — {dataset_meta.get('name', 'Dataset')}"),
+                    "INSERT INTO anchors(root, anchored_at, label, version, previous_root, signature_json, witness_json, bulletin_seq) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (root, anchored_at, f"Anchor publik — {dataset_meta.get('name', 'Dataset')}", version,
+                     previous_root, json.dumps(pub.get("signature"), ensure_ascii=False),
+                     json.dumps(pub.get("witness"), ensure_ascii=False) if pub.get("witness") else None,
+                     pub.get("bulletin_seq")),
                 )
                 conn.execute(
                     "INSERT INTO anchor_history(root, anchored_at, label, dataset_name, row_count, reason) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (root, anchored_at, f"Anchor publik — {dataset_meta.get('name', 'Dataset')}",
                      dataset_meta.get('name', 'Dataset'), len(cleaned), anchor_reason),
+                )
+                conn.execute(
+                    "INSERT INTO dataset_versions(version, seq, dataset_id, dataset_name, root, previous_root, "
+                    "anchored_at, row_count, tree_height, reason, active, signature_json, witness_json, "
+                    "bulletin_seq, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+                    (version, seq, dataset_meta.get("id"), dataset_meta.get("name"), root, previous_root,
+                     anchored_at, len(cleaned), len(levels) - 1, anchor_reason,
+                     json.dumps(pub.get("signature"), ensure_ascii=False),
+                     json.dumps(pub.get("witness"), ensure_ascii=False) if pub.get("witness") else None,
+                     pub.get("bulletin_seq"), json.dumps(signed_payload, ensure_ascii=False)),
                 )
                 _set_meta(conn, "dataset", dataset_meta)
                 _set_meta(conn, "ledger", ledger_meta)
@@ -382,12 +503,89 @@ def reset_dataset() -> dict[str, Any]:
         raise ValueError("Salinan bersih tidak ditemukan. Unggah ulang CSV untuk memulai ledger baru.")
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def _ensure_active_version() -> None:
+    """Sign and register an active version for pre-existing databases."""
+    conn = _connect()
+    try:
+        active = conn.execute("SELECT 1 FROM dataset_versions WHERE active = 1 LIMIT 1").fetchone()
+        if active:
+            return
+        anchor = conn.execute("SELECT * FROM anchors ORDER BY id DESC LIMIT 1").fetchone()
+        if anchor is None:
+            return
+        dataset = _get_meta(conn, "dataset") or {}
+        ledger = _get_meta(conn, "ledger") or {}
+        row_count = conn.execute("SELECT COUNT(*) AS c FROM transactions").fetchone()["c"]
+        if not row_count:
+            return
+        last_ver = conn.execute("SELECT seq, root FROM dataset_versions ORDER BY seq DESC LIMIT 1").fetchone()
+        seq = (last_ver["seq"] if last_ver else 0) + 1
+        version = f"v{seq}"
+        previous_root = last_ver["root"] if last_ver else None
+        payload = {
+            "version": version,
+            "seq": seq,
+            "root": anchor["root"],
+            "previous_root": previous_root,
+            "anchored_at": anchor["anchored_at"],
+            "dataset_id": dataset.get("id"),
+            "dataset_name": dataset.get("name"),
+            "row_count": int(row_count),
+            "tree_height": ledger.get("tree_height"),
+            "reason": "Versi aktif saat migrasi",
+        }
+        try:
+            pub = trust.publish_anchor(payload)
+        except Exception as exc:
+            pub = {
+                "bulletin_seq": None,
+                "payload": {**payload, "bulletin_seq": None},
+                "signature": trust.sign_object(payload),
+                "witness": None,
+                "error": str(exc),
+            }
+        signed_payload = pub.get("payload") or payload
+        with conn:
+            conn.execute(
+                "INSERT INTO dataset_versions(version, seq, dataset_id, dataset_name, root, previous_root, "
+                "anchored_at, row_count, tree_height, reason, active, signature_json, witness_json, "
+                "bulletin_seq, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+                (version, seq, dataset.get("id"), dataset.get("name"), anchor["root"], previous_root,
+                 anchor["anchored_at"], int(row_count), ledger.get("tree_height"), "Versi aktif saat migrasi",
+                 json.dumps(pub.get("signature"), ensure_ascii=False),
+                 json.dumps(pub.get("witness"), ensure_ascii=False) if pub.get("witness") else None,
+                 pub.get("bulletin_seq"), json.dumps(signed_payload, ensure_ascii=False)),
+            )
+            conn.execute(
+                "UPDATE anchors SET version = ?, previous_root = ?, signature_json = ?, witness_json = ?, bulletin_seq = ? WHERE id = ?",
+                (version, previous_root, json.dumps(pub.get("signature"), ensure_ascii=False),
+                 json.dumps(pub.get("witness"), ensure_ascii=False) if pub.get("witness") else None,
+                 pub.get("bulletin_seq"), anchor["id"]),
+            )
+    finally:
+        conn.close()
+
+
 def init_db() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = _connect()
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        for col, ddl in (
+            ("version", "TEXT"),
+            ("previous_root", "TEXT"),
+            ("signature_json", "TEXT"),
+            ("witness_json", "TEXT"),
+            ("bulletin_seq", "INTEGER"),
+        ):
+            _ensure_column(conn, "anchors", col, ddl)
         conn.commit()
         dataset = _get_meta(conn, "dataset")
         count = conn.execute("SELECT COUNT(*) AS c FROM transactions").fetchone()["c"]
@@ -405,6 +603,7 @@ def init_db() -> None:
         conn.close()
     if not dataset or count == 0:
         generate_and_store(DEFAULT_SIZE, DEFAULT_SEED, DEFAULT_INJECTION_RATE)
+    _ensure_active_version()
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +613,10 @@ def init_db() -> None:
 def _load_tree_cache(conn: sqlite3.Connection) -> dict[str, Any]:
     dataset = _get_meta(conn, "dataset") or {}
     ledger = _get_meta(conn, "ledger") or {}
-    anchor = conn.execute("SELECT root, anchored_at FROM anchors ORDER BY id DESC LIMIT 1").fetchone()
+    anchor = conn.execute(
+        "SELECT root, anchored_at, version, previous_root, signature_json, witness_json, bulletin_seq "
+        "FROM anchors ORDER BY id DESC LIMIT 1"
+    ).fetchone()
     if anchor is None:
         raise RuntimeError("Anchor belum tersedia.")
     key = (dataset.get("id"), anchor["root"], ledger.get("row_count"))
@@ -426,6 +628,15 @@ def _load_tree_cache(conn: sqlite3.Connection) -> dict[str, Any]:
     rec_hashes = [r["record_hash"] for r in rows]
     ids = [r["id"] for r in rows]
     root, levels = merkle_root_from_leaves(leaves)
+
+    def _load_json(raw: Any) -> Any:
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return None
+
     cache = {
         "key": key,
         "dataset_id": dataset.get("id"),
@@ -437,6 +648,11 @@ def _load_tree_cache(conn: sqlite3.Connection) -> dict[str, Any]:
         "root": root,
         "anchor_root": anchor["root"],
         "anchored_at": anchor["anchored_at"],
+        "version": anchor["version"],
+        "previous_root": anchor["previous_root"],
+        "anchor_signature": _load_json(anchor["signature_json"]),
+        "anchor_witness": _load_json(anchor["witness_json"]),
+        "bulletin_seq": anchor["bulletin_seq"],
     }
     _TREE_CACHE.clear()
     _TREE_CACHE.update(cache)
@@ -559,7 +775,10 @@ def get_overview() -> dict[str, Any]:
         ledger = _get_meta(conn, "ledger") or {}
         audit = _get_meta(conn, "audit") or {}
         ev = _get_meta(conn, "eval") or {}
-        anchor = conn.execute("SELECT id, root, anchored_at, label FROM anchors ORDER BY id DESC LIMIT 1").fetchone()
+        anchor = conn.execute(
+            "SELECT id, root, anchored_at, label, version, previous_root, signature_json, witness_json, bulletin_seq "
+            "FROM anchors ORDER BY id DESC LIMIT 1"
+        ).fetchone()
 
         total_row = conn.execute(
             "SELECT COUNT(*) AS c, COALESCE(SUM(amount), 0) AS s FROM transactions"
@@ -603,11 +822,29 @@ def get_overview() -> dict[str, Any]:
         review_summary = {r["status"]: int(r["c"]) for r in conn.execute(
             "SELECT status, COUNT(*) AS c FROM reviews GROUP BY status"
         ).fetchall()}
+        def _json_or_none(raw: Any) -> Any:
+            if not raw:
+                return None
+            try:
+                return json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                return None
+
+        anchor_sig = _json_or_none(anchor["signature_json"]) if anchor else None
+        anchor_witness = _json_or_none(anchor["witness_json"]) if anchor else None
+        versions_count = conn.execute("SELECT COUNT(*) AS c FROM dataset_versions").fetchone()["c"]
         anchor_info = {
             "id": anchor["id"] if anchor else None,
             "root": anchor["root"] if anchor else ledger.get("root"),
             "anchored_at": anchor["anchored_at"] if anchor else ledger.get("anchored_at"),
             "label": anchor["label"] if anchor else "",
+            "version": anchor["version"] if anchor else None,
+            "previous_root": anchor["previous_root"] if anchor else None,
+            "bulletin_seq": anchor["bulletin_seq"] if anchor else None,
+            "signature_key_id": (anchor_sig or {}).get("key_id"),
+            "witness_source": (anchor_witness or {}).get("source"),
+            "witness_key_id": (anchor_witness or {}).get("key_id"),
+            "versions_count": int(versions_count),
         }
     finally:
         conn.close()
@@ -790,8 +1027,86 @@ def _record_public(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _proof_core(conn: sqlite3.Connection, record_id: str | None = None, index: int | None = None) -> dict[str, Any]:
+def _parse_json(raw: Any) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return None
+
+
+def _proof_core_archived(conn: sqlite3.Connection, vrow: sqlite3.Row, record_id: str | None = None, index: int | None = None) -> dict[str, Any]:
+    """Build a proof for a dataset version archived outside the live table."""
+    rows = conn.execute("SELECT * FROM archive_transactions WHERE version_id = ? ORDER BY idx", (vrow["version"],)).fetchall()
+    if not rows:
+        raise ValueError("Versi ledger kosong.")
+    leaves = [r["chain_hash"] for r in rows]
+    ids = [r["id"] for r in rows]
+    rec_hashes = [r["record_hash"] for r in rows]
+    root_built, levels = merkle_root_from_leaves(leaves)
+    n = len(rows)
+    if record_id:
+        record_id = record_id.strip()
+        try:
+            pos = ids.index(record_id)
+        except ValueError as exc:
+            raise KeyError(record_id) from exc
+    else:
+        idx_raw = 0 if index is None else int(index)
+        pos = min(max(0, idx_raw), n - 1)
+        record_id = ids[pos]
+    row = rows[pos]
+    rec = _row_fields(row)
+    canonical = canonical_payload(rec)
+    rh_current = record_hash(rec)
+    prev_committed = GENESIS if pos == 0 else leaves[pos - 1]
+    leaf_current = chain_hash(prev_committed, rh_current)
+    leaf_committed = leaves[pos]
+    proof = _proof_from_levels(levels, pos)
+    t0 = time.perf_counter()
+    valid_current, trace = verify_merkle_proof(leaf_current, proof, vrow["root"])
+    verify_ms = (time.perf_counter() - t0) * 1000
+    valid_committed, _ = verify_merkle_proof(leaf_committed, proof, vrow["root"])
+    return {
+        "record": _record_public(row),
+        "index": pos,
+        "row_count": n,
+        "proof": proof,
+        "proof_length": len(proof),
+        "tree_height": len(levels) - 1,
+        "anchor_root": vrow["root"],
+        "anchored_at": vrow["anchored_at"],
+        "committed_leaf": leaf_committed,
+        "current_leaf": leaf_current,
+        "prev_chain": prev_committed,
+        "current_record_hash": rh_current,
+        "committed_record_hash": rec_hashes[pos],
+        "canonical": canonical,
+        "trace": trace,
+        "proof_valid": bool(valid_current),
+        "committed_proof_valid": bool(valid_committed),
+        "leaf_matches_committed": leaf_current == leaf_committed,
+        "tree_matches_anchor": root_built == vrow["root"],
+        "verify_ms": round(verify_ms, 4),
+        "version": vrow["version"],
+        "previous_root": vrow["previous_root"],
+        "anchor_signature": _parse_json(vrow["signature_json"]),
+        "anchor_witness": _parse_json(vrow["witness_json"]),
+        "bulletin_seq": vrow["bulletin_seq"],
+        "active": False,
+        "archived": True,
+    }
+
+
+def _proof_core(conn: sqlite3.Connection, record_id: str | None = None, index: int | None = None, version: str | None = None) -> dict[str, Any]:
     """Build proof from committed cache and check current fields — O(log n)."""
+    if version:
+        vrow = conn.execute("SELECT * FROM dataset_versions WHERE version = ?", (str(version).strip(),)).fetchone()
+        if vrow is None:
+            raise KeyError(version)
+        if not vrow["active"]:
+            return _proof_core_archived(conn, vrow, record_id=record_id, index=index)
     cache = _load_tree_cache(conn)
     n = len(cache["ids"])
     if n == 0:
@@ -843,13 +1158,20 @@ def _proof_core(conn: sqlite3.Connection, record_id: str | None = None, index: i
         "leaf_matches_committed": leaf_current == leaf_committed,
         "tree_matches_anchor": cache["root"] == cache["anchor_root"],
         "verify_ms": round(verify_ms, 4),
+        "version": cache.get("version"),
+        "previous_root": cache.get("previous_root"),
+        "anchor_signature": cache.get("anchor_signature"),
+        "anchor_witness": cache.get("anchor_witness"),
+        "bulletin_seq": cache.get("bulletin_seq"),
+        "active": True,
+        "archived": False,
     }
 
 
-def get_proof(record_id: str | None = None, index: int | None = None) -> dict[str, Any]:
+def get_proof(record_id: str | None = None, index: int | None = None, version: str | None = None) -> dict[str, Any]:
     conn = _connect()
     try:
-        core = _proof_core(conn, record_id=record_id, index=index)
+        core = _proof_core(conn, record_id=record_id, index=index, version=version)
         integrity = check_integrity(conn)
     finally:
         conn.close()
@@ -968,10 +1290,12 @@ def tamper_record(record_id: str | None = None, mode: str = "silent", index: int
 # Public verification
 # ---------------------------------------------------------------------------
 
-def verify_record(record_id: str, provided_hash: str | None = None) -> dict[str, Any]:
+def verify_record(record_id: str, provided_hash: str | None = None, version: str | None = None) -> dict[str, Any]:
     """Verify one record using its Merkle proof against the anchored root.
 
     Only O(log n) hashes are combined. No full-ledger scan is required.
+    A ``version`` lets old published records stay verifiable after newer data
+    replaces the live ledger.
     """
     record_id = str(record_id or "").strip()
     if not record_id:
@@ -979,7 +1303,7 @@ def verify_record(record_id: str, provided_hash: str | None = None) -> dict[str,
     t0 = time.perf_counter()
     conn = _connect()
     try:
-        core = _proof_core(conn, record_id=record_id)
+        core = _proof_core(conn, record_id=record_id, version=version)
     finally:
         conn.close()
     elapsed_ms = (time.perf_counter() - t0) * 1000
@@ -1040,28 +1364,62 @@ def verify_record(record_id: str, provided_hash: str | None = None) -> dict[str,
         "verification_ms": round(elapsed_ms, 3),
         "crypto_ms": core["verify_ms"],
         "complexity": f"O(log n) = {steps} langkah hash",
+        "version": core.get("version"),
+        "active_version": bool(core.get("active", True)),
+        "archived": bool(core.get("archived")),
+        "previous_root": core.get("previous_root"),
+        "anchor_signature_key_id": (core.get("anchor_signature") or {}).get("key_id"),
+        "anchor_witness_source": (core.get("anchor_witness") or {}).get("source"),
+        "bulletin_seq": core.get("bulletin_seq"),
     }
 
 
-def get_anchor_receipt() -> dict[str, Any]:
-    """Self-contained anchor receipt for safekeeping outside the server."""
+def get_anchor_receipt(version: str | None = None) -> dict[str, Any]:
+    """Self-contained, signed anchor receipt for safekeeping outside the server."""
     conn = _connect()
     try:
-        anchor = conn.execute("SELECT root, anchored_at, label FROM anchors ORDER BY id DESC LIMIT 1").fetchone()
-        if anchor is None:
-            raise RuntimeError("Anchor belum tersedia.")
+        if version:
+            vrow = conn.execute("SELECT * FROM dataset_versions WHERE version = ?", (str(version).strip(),)).fetchone()
+            if vrow is None:
+                raise KeyError(version)
+        else:
+            vrow = conn.execute("SELECT * FROM dataset_versions WHERE active = 1 ORDER BY seq DESC LIMIT 1").fetchone()
+            if vrow is None:
+                anchor = conn.execute("SELECT * FROM anchors ORDER BY id DESC LIMIT 1").fetchone()
+                if anchor is None:
+                    raise RuntimeError("Anchor belum tersedia.")
+                vrow = {
+                    "version": anchor["version"], "seq": None, "root": anchor["root"],
+                    "previous_root": anchor["previous_root"], "anchored_at": anchor["anchored_at"],
+                    "row_count": conn.execute("SELECT COUNT(*) AS c FROM transactions").fetchone()["c"],
+                    "tree_height": None, "signature_json": anchor["signature_json"],
+                    "witness_json": anchor["witness_json"], "bulletin_seq": anchor["bulletin_seq"],
+                    "payload_json": None,
+                }
         dataset = _get_meta(conn, "dataset") or {}
         ledger = _get_meta(conn, "ledger") or {}
+        anchor = conn.execute("SELECT label FROM anchors ORDER BY id DESC LIMIT 1").fetchone()
         history_count = conn.execute("SELECT COUNT(*) AS c FROM anchor_history").fetchone()["c"]
-        row_count = conn.execute("SELECT COUNT(*) AS c FROM transactions").fetchone()["c"]
+        row_count = int(vrow["row_count"] if vrow["row_count"] is not None else conn.execute("SELECT COUNT(*) AS c FROM transactions").fetchone()["c"])
     finally:
         conn.close()
+    signature = _parse_json(vrow["signature_json"]) if not isinstance(vrow, sqlite3.Row) else _parse_json(vrow["signature_json"])
+    witness = _parse_json(vrow["witness_json"])
+    signed_payload = _parse_json(vrow["payload_json"]) if not isinstance(vrow, sqlite3.Row) else _parse_json(vrow["payload_json"])
+    if signed_payload is None and signature and isinstance(signature.get("payload_canonical"), str):
+        try:
+            signed_payload = json.loads(signature["payload_canonical"])
+        except json.JSONDecodeError:
+            signed_payload = None
     return {
         "type": "verisaka-anchor-receipt",
-        "version": 1,
-        "root": anchor["root"],
-        "anchored_at": anchor["anchored_at"],
-        "label": anchor["label"],
+        "version": 2,
+        "ledger_version": vrow["version"],
+        "seq": vrow["seq"],
+        "root": vrow["root"],
+        "previous_root": vrow["previous_root"],
+        "anchored_at": vrow["anchored_at"],
+        "label": (anchor["label"] if anchor else "Anchor publik"),
         "dataset": {
             "id": dataset.get("id"),
             "name": dataset.get("name"),
@@ -1070,16 +1428,22 @@ def get_anchor_receipt() -> dict[str, Any]:
             "source": dataset.get("source"),
             "is_synthetic": dataset.get("is_synthetic"),
         },
-        "row_count": int(row_count),
+        "row_count": row_count,
         "algorithm": "SHA-256",
         "hash_bytes": 32,
         "chain_rule": ledger.get("chain_rule", "SHA256(prev_chain | record_hash)"),
         "merkle_rule": ledger.get("merkle_rule", "SHA256(left + right); odd node duplicated"),
         "anchor_history_count": int(history_count),
+        "bulletin_seq": vrow["bulletin_seq"],
+        "signed_payload": signed_payload,
+        "signature": signature,
+        "witness": witness,
+        "signature_valid": trust.verify_signature(signature),
+        "witness_valid": trust.verify_signature(witness),
         "issued_at": _utc_now(),
         "note": (
-            "Simpan file ini di luar server. Verifikasi luring memakai root ini sebagai pembanding "
-            "agar perubahan data dan anchor di server yang sama tetap terdeteksi."
+            "Simpan file ini di luar server. Verifikasi proof luring memakai root ini, dan tanda tangan "
+            "ECDSA P-256 dapat diperiksa langsung di browser pada verifier luring."
         ),
     }
 
@@ -1217,7 +1581,7 @@ def diagnose_damage() -> dict[str, Any]:
     return base
 
 
-def set_review(record_id: str, status: str, note: str = "") -> dict[str, Any]:
+def set_review(record_id: str, status: str, note: str = "", actor: str = "auditor") -> dict[str, Any]:
     rid = str(record_id or "").strip()
     if not rid:
         raise ValueError("ID record wajib diisi.")
@@ -1225,6 +1589,7 @@ def set_review(record_id: str, status: str, note: str = "") -> dict[str, Any]:
     if status not in VALID_REVIEWS:
         raise ValueError("Status tindak lanjut tidak dikenali.")
     note = str(note or "").strip()[:1000]
+    actor = str(actor or "auditor").strip()[:80] or "auditor"
     conn = _connect()
     try:
         if conn.execute("SELECT 1 FROM transactions WHERE id = ?", (rid,)).fetchone() is None:
@@ -1239,9 +1604,87 @@ def set_review(record_id: str, status: str, note: str = "") -> dict[str, Any]:
                     "ON CONFLICT(record_id) DO UPDATE SET status = excluded.status, note = excluded.note, updated_at = excluded.updated_at",
                     (rid, status, note, now),
                 )
+            # Append-only, hash-chained and signed audit trail for every review action.
+            last = conn.execute("SELECT entry_hash FROM review_log ORDER BY id DESC LIMIT 1").fetchone()
+            prev = last["entry_hash"] if last else GENESIS
+            entry = {"record_id": rid, "status": status, "note": note, "actor": actor, "created_at": now, "prev_hash": prev}
+            entry_hash = sha256_hex(canonical_payload_for_review(entry))
+            signed = trust.sign_object({**entry, "entry_hash": entry_hash})
+            conn.execute(
+                "INSERT INTO review_log(record_id, status, note, actor, created_at, prev_hash, entry_hash, signature_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (rid, status, note, actor, now, prev, entry_hash, json.dumps(signed, ensure_ascii=False)),
+            )
+        log_id = conn.execute("SELECT id FROM review_log ORDER BY id DESC LIMIT 1").fetchone()["id"]
     finally:
         conn.close()
-    return {"record_id": rid, "status": status, "note": note, "updated_at": now, "label": REVIEW_LABELS[status]}
+    return {
+        "record_id": rid, "status": status, "note": note, "actor": actor, "updated_at": now,
+        "label": REVIEW_LABELS[status], "log_id": log_id, "entry_hash": entry_hash,
+    }
+
+
+def canonical_payload_for_review(entry: dict[str, Any]) -> str:
+    return f"{entry.get('prev_hash')}|{json.dumps({k: entry.get(k) for k in ('record_id', 'status', 'note', 'actor', 'created_at')}, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}"
+
+
+def get_review_log(record_id: str | None = None, limit: int = 100) -> dict[str, Any]:
+    conn = _connect()
+    try:
+        if record_id:
+            rows = conn.execute(
+                "SELECT id, record_id, status, note, actor, created_at, prev_hash, entry_hash, signature_json "
+                "FROM review_log WHERE record_id = ? ORDER BY id DESC LIMIT ?", (str(record_id).strip(), int(limit))
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, record_id, status, note, actor, created_at, prev_hash, entry_hash, signature_json "
+                "FROM review_log ORDER BY id DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+    finally:
+        conn.close()
+    return {
+        "entries": [
+            {**dict(r), "signature_key_id": (_parse_json(r["signature_json"]) or {}).get("key_id"), "signature_json": None}
+            for r in rows
+        ],
+        "count": len(rows),
+    }
+
+
+def verify_review_log() -> dict[str, Any]:
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, record_id, status, note, actor, created_at, prev_hash, entry_hash, signature_json "
+            "FROM review_log ORDER BY id ASC"
+        ).fetchall()
+    finally:
+        conn.close()
+    prev = GENESIS
+    issues: list[dict[str, Any]] = []
+    for r in rows:
+        sig = _parse_json(r["signature_json"])
+        entry = {
+            "record_id": r["record_id"], "status": r["status"], "note": r["note"],
+            "actor": r["actor"], "created_at": r["created_at"], "prev_hash": r["prev_hash"],
+        }
+        expected = sha256_hex(canonical_payload_for_review(entry))
+        if r["prev_hash"] != prev:
+            issues.append({"id": r["id"], "reason": "Tautan hash log review terputus."})
+        if expected != r["entry_hash"]:
+            issues.append({"id": r["id"], "reason": "Hash entri review tidak cocok."})
+        if not trust.verify_signature(sig):
+            issues.append({"id": r["id"], "reason": "Tanda tangan entri review tidak valid."})
+        if isinstance(sig, dict):
+            try:
+                signed_payload = json.loads(sig.get("payload_canonical") or "{}")
+                if signed_payload.get("entry_hash") != r["entry_hash"]:
+                    issues.append({"id": r["id"], "reason": "Payload tanda tangan tidak cocok dengan entri."})
+            except (TypeError, json.JSONDecodeError):
+                issues.append({"id": r["id"], "reason": "Payload tanda tangan tidak terbaca."})
+        prev = r["entry_hash"]
+    return {"valid": not issues, "entries": len(rows), "issues": issues[:20], "chain_head": prev}
 
 
 def verify_external(record_id: str, leaf_hash: str, proof: list[dict[str, str]], root: str) -> dict[str, Any]:
