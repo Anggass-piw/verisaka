@@ -19,15 +19,43 @@ Buka `http://localhost:3005`. Saat pertama kali dijalankan, server membuat datab
 
 Dokumentasi API interaktif tersedia di `http://localhost:3005/api/docs`.
 
+## Antarmuka Glass Horizon
+
+- Tema kaca transparan dengan panel blur, latar aurora bergerak, aksen mint–emas, dan ikon garis baru.
+- Grafik muncul dengan animasi saat masuk layar (Benford, komposisi risiko, kategori, latensi, ablation, recall anomali, dan Benford eksperimen).
+- Tooltip kaca mengikuti kursor pada grafik Benford dan grafik latensi.
+- Grafik latensi dapat digeser ke samping di layar kecil; tabel menampilkan petunjuk geser kolom.
+- Navigasi mobile memakai sidebar geser dengan overlay kaca.
+
+### Palet perintah & pintasan
+
+| Pintasan | Fungsi |
+| --- | --- |
+| `Ctrl+K` / `⌘K` | Buka atau tutup palet perintah |
+| `/` | Fokus ke pencarian tabel transaksi |
+| `Esc` | Tutup palet perintah, modal, atau sidebar mobile |
+
+Palet perintah memuat 12 aksi: pindah tab, cari transaksi, verifikasi record contoh, ekspor CSV, salin Merkle Root, ukur ulang benchmark latensi, generate data, impor CSV, dan kembali ke atas.
+
 ## Fitur
 
 ### 1. Audit AI
 - Ringkasan total penyaluran, jumlah risiko Kritis/Sedang, dan hasil uji Benford.
 - Grafik distribusi digit pertama (observasi vs ekspektasi Benford).
 - Donut komposisi risiko dan distribusi per kategori.
-- Tabel transaksi dengan filter risiko, filter kategori, pencarian, dan paginasi.
+- Tabel transaksi dengan filter risiko, filter kategori, pencarian, sortir, dan paginasi.
+- Sortir tabel: **Urutan ledger**, **Risiko tertinggi**, **Nominal terbesar**, dan **Terbaru**.
+- Pilihan baris per halaman 12 / 24 / 50 serta tombol **Reset filter** yang muncul saat filter atau pencarian aktif.
+- **Ekspor CSV** hasil audit sesuai filter, pencarian, dan sortir yang sedang aktif.
 - Klik baris untuk melihat alasan lengkap, komponen skor (Isolation Forest, Benford, aturan), serta tombol buka bukti Merkle / verifikasi publik.
 - **Impor CSV** (maks. 8 MB / 25.000 baris) dan **Generate Data** sintetis (1.250 / 5.000 / 20.000 baris, seed dan proporsi anomali dapat diatur).
+
+#### Ekspor hasil audit (CSV)
+
+- Tombol **Ekspor CSV** di tabel atau aksi ekspor di palet perintah mengunduh `verisaka_audit.csv`.
+- Endpoint: `GET /api/transactions/export.csv?risk=&search=&category=&sort=`.
+- Kolom: `id, desa, kecamatan, kategori, penerima, metode, nominal, waktu_input, risiko, skor_risiko, alasan`.
+- File memakai UTF-8 dengan BOM agar rapi dibuka di Excel. Ekspor dibatasi 25.000 baris; jika terpotong, respons menyertakan header `X-Export-Truncated: true`.
 
 ### 2. Merkle Inspector
 - Status integritas ledger, anchor root, jumlah record, tinggi pohon, dan jumlah langkah proof.
@@ -44,7 +72,7 @@ Dokumentasi API interaktif tersedia di `http://localhost:3005/api/docs`.
 - Riwayat verifikasi disimpan di `localStorage` perangkat.
 
 ### 4. Bukti & Eksperimen
-- **Kompleksitas & Latensi** — benchmark nyata build Merkle Tree O(n), verifikasi proof O(log n), dan full-scan hash-chain O(n) untuk 100–100.000 record (grafik log-log).
+- **Kompleksitas & Latensi** — benchmark nyata build Merkle Tree O(n), verifikasi proof O(log n), dan full-scan hash-chain O(n) untuk 100–100.000 record (grafik log-log). Tombol **Ukur ulang** memaksa pengukuran baru dengan `GET /api/experiments/latency?max_n=100000&fresh=true`, melewati cache hasil sebelumnya.
 - **Matriks Uji Tamper** — 10 skenario perubahan data (ubah nominal, ubah field, hapus baris, tukar urutan, sisipkan baris palsu, duplikasi) terhadap salinan bersih; setiap skenario dibandingkan dengan anchor.
 - **Evaluasi AI Watchdog** — ablation study Benford saja vs Isolation Forest saja vs hibrida (precision, recall, F1, confusion matrix) terhadap label ground truth sintetis.
 - **Benford: Normal vs Manipulasi** dan **Recall per Jenis Anomali**.
@@ -75,7 +103,7 @@ app/
   evaluation.py     metrik evaluasi & ablation study
   experiments.py    benchmark latensi, matriks tamper, ringkasan eksperimen
   csv_import.py     parser CSV upload
-  static/           index.html, styles.css, app.js, favicon.svg
+  static/           index.html, styles.css, glass.css, app.js, favicon.svg
 data/               dibuat saat runtime: verisaka.db, snapshot.json
 requirements.txt
 ```
