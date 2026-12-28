@@ -59,7 +59,7 @@ Palet perintah memuat 17 aksi: pindah tab, cari transaksi, verifikasi record con
 - Pilihan baris per halaman 12 / 24 / 50 serta tombol **Reset filter** yang muncul saat filter atau pencarian aktif.
 - **Simulator Ambang Risiko** — dua slider (Kritis dan Sedang) yang menghitung ulang jumlah temuan, nilai, presisi, recall, dan F1 lewat `GET /api/threshold-sim?critical=&medium=` tanpa mengubah data. Untuk dataset tanpa label ground truth, hanya jumlah temuan yang ditampilkan.
 - **Tindak lanjut temuan** — status per record (`Baru`, `Ditinjau`, `Tindak lanjut`, `False positive`) dan catatan auditor, disimpan di SQLite lewat `PUT /api/reviews/{id}`. Tersedia filter tindak lanjut di tabel dan badge status pada baris.
-- **Ekspor CSV** dan **Laporan audit HTML** siap cetak sesuai filter, pencarian, sortir, dan tindak lanjut yang sedang aktif. Laporan memuat ringkasan, anchor root, komposisi risiko, riwayat anchor, dan temuan teratas.
+- **Ekspor CSV** dan **Laporan audit HTML** siap cetak sesuai filter, pencarian, sortir, dan tindak lanjut yang sedang aktif. Laporan memuat ringkasan, anchor root, komposisi risiko, riwayat anchor, temuan teratas, serta **QR code dan tautan verifikasi** untuk setiap temuan (plus QR utama untuk record teratas). QR dibuat sebagai SVG tertanam agar laporan tetap mandiri saat dibuka atau dicetak.
 - Klik baris untuk melihat alasan lengkap, komponen skor (Isolation Forest, Benford, aturan), status tindak lanjut, serta tombol buka bukti Merkle / verifikasi publik.
 - **Impor CSV** (maks. 8 MB / 25.000 baris) dengan pratinjau, pemetaan kolom, dan daftar baris bermasalah sebelum data menggantikan dataset. **Generate Data** sintetis (1.250 / 5.000 / 20.000 baris, seed dan proporsi anomali dapat diatur).
 
@@ -69,7 +69,7 @@ Palet perintah memuat 17 aksi: pindah tab, cari transaksi, verifikasi record con
 - Endpoint: `GET /api/transactions/export.csv?risk=&search=&category=&review=&sort=`.
 - Kolom: `id, desa, kecamatan, kategori, penerima, metode, nominal, waktu_input, risiko, skor_risiko, alasan, tindak_lanjut, catatan_tindak_lanjut`.
 - File memakai UTF-8 dengan BOM agar rapi dibuka di Excel. Ekspor dibatasi 25.000 baris; jika terpotong, respons menyertakan header `X-Export-Truncated: true`.
-- Laporan HTML diunduh lewat tombol **Laporan** atau palet perintah; endpoint datanya `GET /api/report?risk=&search=&category=&review=&sort=`.
+- Laporan HTML diunduh lewat tombol **Laporan** atau palet perintah; endpoint datanya `GET /api/report?risk=&search=&category=&review=&sort=&base=`. Parameter `base` (opsional, hanya `http`/`https`) mengisi `verify_url` dan `qr_svg` pada setiap temuan.
 
 ### 2. Merkle Inspector
 - Status integritas ledger, anchor root, jumlah record, tinggi pohon, dan jumlah langkah proof.

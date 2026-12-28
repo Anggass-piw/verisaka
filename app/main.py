@@ -11,11 +11,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit
 
+import qrcode
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
+from qrcode.image.svg import SvgPathImage
 
 from .csv_import import TEMPLATE_CSV, parse_csv, preview_csv
 from .data_gen import DEFAULT_INJECTION_RATE, DEFAULT_SEED, DEFAULT_SIZE, PROGRAM
@@ -394,6 +397,23 @@ def threshold_sim(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _clean_report_base(raw: str) -> str:
+    base = (raw or "").strip()
+    if not base or len(base) > 500 or any(ch.isspace() for ch in base) or "?" in base or "#" in base:
+        return ""
+    parts = urlsplit(base)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    return base
+
+
+def _make_qr_svg(data: str) -> str:
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=2, image_factory=SvgPathImage)
+    qr.add_data(data)
+    qr.make(fit=True)
+    return qr.make_image().to_string(encoding="unicode")
+
+
 @api.get("/api/report")
 def audit_report(
     risk: str = Query("all"),
@@ -401,11 +421,21 @@ def audit_report(
     category: str = Query(""),
     review: str = Query("all"),
     sort: str = Query("ledger"),
+    base: str = Query(""),
 ) -> dict[str, Any]:
     ov = get_overview()
     listing = list_transactions(
         page=1, page_size=20, risk=risk, search=search, category=category, review=review, sort=sort,
     )
+    safe_base = _clean_report_base(base)
+    findings = []
+    for item in listing["items"]:
+        row = dict(item)
+        if safe_base:
+            verify_url = f"{safe_base}?record={quote(row['id'], safe='')}"
+            row["verify_url"] = verify_url
+            row["qr_svg"] = _make_qr_svg(verify_url)
+        findings.append(row)
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     return {
         "generated_at": generated_at,
@@ -419,7 +449,7 @@ def audit_report(
         "anchor_history": (ov.get("anchor_history") or [])[:5],
         "filters": {"risk": risk, "search": search, "category": category, "review": review, "sort": sort},
         "filtered_total": listing["total"],
-        "findings": listing["items"],
+        "findings": findings,
     }
 
 
