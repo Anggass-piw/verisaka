@@ -138,6 +138,21 @@ CREATE TABLE IF NOT EXISTS anchors (
     anchored_at TEXT NOT NULL,
     label TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS anchor_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    root TEXT NOT NULL,
+    anchored_at TEXT NOT NULL,
+    label TEXT NOT NULL,
+    dataset_name TEXT,
+    row_count INTEGER,
+    reason TEXT
+);
+CREATE TABLE IF NOT EXISTS reviews (
+    record_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'baru',
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS transactions (
     idx INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -200,6 +215,7 @@ def ingest_rows(
     dataset_meta: dict[str, Any],
     *,
     save_snapshot: bool = True,
+    anchor_reason: str = "Dataset baru",
 ) -> dict[str, Any]:
     """Analyse, hash-chain, build the Merkle tree, commit to SQLite and anchor."""
     if not rows:
@@ -288,6 +304,7 @@ def ingest_rows(
             with conn:
                 conn.execute("DELETE FROM transactions")
                 conn.execute("DELETE FROM anchors")
+                conn.execute("DELETE FROM reviews")
                 conn.executemany(
                     "INSERT INTO transactions (idx, id, village, district, category, recipient, channel, "
                     "amount, submitted_at, record_hash, prev_hash, chain_hash, risk_score, risk_level, "
@@ -298,6 +315,12 @@ def ingest_rows(
                 conn.execute(
                     "INSERT INTO anchors(root, anchored_at, label) VALUES (?, ?, ?)",
                     (root, anchored_at, f"Anchor publik — {dataset_meta.get('name', 'Dataset')}"),
+                )
+                conn.execute(
+                    "INSERT INTO anchor_history(root, anchored_at, label, dataset_name, row_count, reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (root, anchored_at, f"Anchor publik — {dataset_meta.get('name', 'Dataset')}",
+                     dataset_meta.get('name', 'Dataset'), len(cleaned), anchor_reason),
                 )
                 _set_meta(conn, "dataset", dataset_meta)
                 _set_meta(conn, "ledger", ledger_meta)
@@ -332,7 +355,7 @@ def generate_and_store(size: int = DEFAULT_SIZE, seed: int = DEFAULT_SEED, injec
         seed=seed,
         injection_rate=round(rate, 4),
     )
-    return ingest_rows(rows, meta, save_snapshot=True)
+    return ingest_rows(rows, meta, save_snapshot=True, anchor_reason="Generate data sintetis")
 
 
 def reset_dataset() -> dict[str, Any]:
@@ -349,7 +372,7 @@ def reset_dataset() -> dict[str, Any]:
             if dataset_meta:
                 meta["id"] = dataset_meta.get("id", meta.get("id"))
                 meta["name"] = dataset_meta.get("name", meta.get("name"))
-            return ingest_rows(snap["rows"], meta, save_snapshot=False)
+            return ingest_rows(snap["rows"], meta, save_snapshot=False, anchor_reason="Pemulihan salinan bersih")
         if dataset_meta and dataset_meta.get("is_synthetic"):
             return generate_and_store(
                 size=int(dataset_meta.get("size") or DEFAULT_SIZE),
@@ -368,6 +391,16 @@ def init_db() -> None:
         conn.commit()
         dataset = _get_meta(conn, "dataset")
         count = conn.execute("SELECT COUNT(*) AS c FROM transactions").fetchone()["c"]
+        existing_anchor = conn.execute("SELECT root, anchored_at, label FROM anchors ORDER BY id DESC LIMIT 1").fetchone()
+        hist_count = conn.execute("SELECT COUNT(*) AS c FROM anchor_history").fetchone()["c"]
+        if existing_anchor and hist_count == 0:
+            with conn:
+                conn.execute(
+                    "INSERT INTO anchor_history(root, anchored_at, label, dataset_name, row_count, reason) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (existing_anchor["root"], existing_anchor["anchored_at"], existing_anchor["label"],
+                     (dataset or {}).get("name", "Dataset"), count, "Anchor yang sudah ada"),
+                )
     finally:
         conn.close()
     if not dataset or count == 0:
@@ -563,6 +596,13 @@ def get_overview() -> dict[str, Any]:
         ).fetchall()
 
         integrity = check_integrity(conn)
+        anchor_history = [dict(r) for r in conn.execute(
+            "SELECT id, root, anchored_at, label, dataset_name, row_count, reason "
+            "FROM anchor_history ORDER BY id DESC LIMIT 8"
+        ).fetchall()]
+        review_summary = {r["status"]: int(r["c"]) for r in conn.execute(
+            "SELECT status, COUNT(*) AS c FROM reviews GROUP BY status"
+        ).fetchall()}
         anchor_info = {
             "id": anchor["id"] if anchor else None,
             "root": anchor["root"] if anchor else ledger.get("root"),
@@ -577,6 +617,8 @@ def get_overview() -> dict[str, Any]:
         "dataset": dataset,
         "ledger": ledger,
         "anchor": anchor_info,
+        "anchor_history": anchor_history,
+        "review_summary": review_summary,
         "integrity": integrity,
         "audit": {
             "total": total,
@@ -594,12 +636,41 @@ def get_overview() -> dict[str, Any]:
     }
 
 
+VALID_REVIEWS = ("baru", "ditinjau", "tindak_lanjut", "false_positive")
+REVIEW_LABELS = {
+    "baru": "Baru",
+    "ditinjau": "Ditinjau",
+    "tindak_lanjut": "Tindak lanjut",
+    "false_positive": "False positive",
+}
+
+
 def _transaction_order(sort: str) -> str:
     return {
-        "risk": "risk_score DESC, idx ASC",
-        "amount": "amount DESC, idx ASC",
-        "recent": "submitted_at DESC, idx DESC",
-    }.get(sort, "idx ASC")
+        "risk": "t.risk_score DESC, t.idx ASC",
+        "amount": "t.amount DESC, t.idx ASC",
+        "recent": "t.submitted_at DESC, t.idx DESC",
+    }.get(sort, "t.idx ASC")
+
+
+def _transaction_where(*, risk: str, search: str, category: str, review: str) -> tuple[str, list[Any]]:
+    where = ["1 = 1"]
+    params: list[Any] = []
+    if risk in ("Kritis", "Sedang", "Rendah"):
+        where.append("t.risk_level = ?")
+        params.append(risk)
+    if category:
+        where.append("t.category = ?")
+        params.append(category)
+    if review in VALID_REVIEWS:
+        where.append("COALESCE(rv.status, 'baru') = ?")
+        params.append(review)
+    if search.strip():
+        needle = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("(t.id LIKE ? ESCAPE '\\' OR t.recipient LIKE ? ESCAPE '\\' OR t.village LIKE ? ESCAPE '\\')")
+        pattern = f"%{needle}%"
+        params.extend([pattern, pattern, pattern])
+    return " AND ".join(where), params
 
 
 def list_transactions(
@@ -609,35 +680,25 @@ def list_transactions(
     risk: str = "all",
     search: str = "",
     category: str = "",
+    review: str = "all",
     sort: str = "ledger",
 ) -> dict[str, Any]:
     page = max(1, int(page))
     page_size = max(1, min(100, int(page_size)))
-    where = ["1 = 1"]
-    params: list[Any] = []
-    if risk in ("Kritis", "Sedang", "Rendah"):
-        where.append("risk_level = ?")
-        params.append(risk)
-    if category:
-        where.append("category = ?")
-        params.append(category)
-    if search.strip():
-        needle = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        where.append("(id LIKE ? ESCAPE '\\' OR recipient LIKE ? ESCAPE '\\' OR village LIKE ? ESCAPE '\\')")
-        pattern = f"%{needle}%"
-        params.extend([pattern, pattern, pattern])
-    where_sql = " AND ".join(where)
+    where_sql, params = _transaction_where(risk=risk, search=search, category=category, review=review)
     order_sql = _transaction_order(sort)
+    joins = "FROM transactions t LEFT JOIN reviews rv ON rv.record_id = t.id"
 
     conn = _connect()
     try:
-        total = conn.execute(f"SELECT COUNT(*) AS c FROM transactions WHERE {where_sql}", params).fetchone()["c"]
+        total = conn.execute(f"SELECT COUNT(*) AS c {joins} WHERE {where_sql}", params).fetchone()["c"]
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
         rows = conn.execute(
-            f"SELECT idx, id, village, district, category, recipient, channel, amount, submitted_at, "
-            f"risk_score, risk_level, reasons_json, components_json "
-            f"FROM transactions WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+            f"SELECT t.idx, t.id, t.village, t.district, t.category, t.recipient, t.channel, t.amount, t.submitted_at, "
+            f"t.risk_score, t.risk_level, t.reasons_json, t.components_json, "
+            f"COALESCE(rv.status, 'baru') AS review_status, COALESCE(rv.note, '') AS review_note "
+            f"{joins} WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?",
             [*params, page_size, (page - 1) * page_size],
         ).fetchall()
     finally:
@@ -659,6 +720,8 @@ def list_transactions(
             "risk_level": r["risk_level"],
             "reasons": json.loads(r["reasons_json"]),
             "components": json.loads(r["components_json"]),
+            "review_status": r["review_status"],
+            "review_note": r["review_note"],
         })
     return {"items": items, "total": int(total), "page": page, "pages": pages, "page_size": page_size}
 
@@ -668,31 +731,21 @@ def export_transactions(
     risk: str = "all",
     search: str = "",
     category: str = "",
+    review: str = "all",
     sort: str = "ledger",
     limit: int = 25_000,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Return all transactions matching the active audit filters for CSV export."""
-    where = ["1 = 1"]
-    params: list[Any] = []
-    if risk in ("Kritis", "Sedang", "Rendah"):
-        where.append("risk_level = ?")
-        params.append(risk)
-    if category:
-        where.append("category = ?")
-        params.append(category)
-    if search.strip():
-        needle = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        where.append("(id LIKE ? ESCAPE '\\' OR recipient LIKE ? ESCAPE '\\' OR village LIKE ? ESCAPE '\\')")
-        pattern = f"%{needle}%"
-        params.extend([pattern, pattern, pattern])
-    where_sql = " AND ".join(where)
+    where_sql, params = _transaction_where(risk=risk, search=search, category=category, review=review)
     order_sql = _transaction_order(sort)
+    joins = "FROM transactions t LEFT JOIN reviews rv ON rv.record_id = t.id"
     conn = _connect()
     try:
         rows = conn.execute(
-            "SELECT id, village, district, category, recipient, channel, amount, submitted_at, "
-            "risk_score, risk_level, reasons_json FROM transactions "
-            f"WHERE {where_sql} ORDER BY {order_sql} LIMIT ?",
+            "SELECT t.id, t.village, t.district, t.category, t.recipient, t.channel, t.amount, t.submitted_at, "
+            "t.risk_score, t.risk_level, t.reasons_json, COALESCE(rv.status, 'baru') AS review_status, "
+            "COALESCE(rv.note, '') AS review_note "
+            f"{joins} WHERE {where_sql} ORDER BY {order_sql} LIMIT ?",
             [*params, int(limit) + 1],
         ).fetchall()
     finally:
@@ -711,6 +764,8 @@ def export_transactions(
             "risk_score": r["risk_score"],
             "risk_level": r["risk_level"],
             "reasons": json.loads(r["reasons_json"]),
+            "review_status": r["review_status"],
+            "review_note": r["review_note"],
         }
         for r in rows[:limit]
     ]
@@ -980,11 +1035,213 @@ def verify_record(record_id: str, provided_hash: str | None = None) -> dict[str,
         "tree_height": core["tree_height"],
         "proof": core["proof"],
         "canonical": core["canonical"],
+        "prev_chain": core["prev_chain"],
         "checked_at": _utc_now(),
         "verification_ms": round(elapsed_ms, 3),
         "crypto_ms": core["verify_ms"],
         "complexity": f"O(log n) = {steps} langkah hash",
     }
+
+
+def get_anchor_receipt() -> dict[str, Any]:
+    """Self-contained anchor receipt for safekeeping outside the server."""
+    conn = _connect()
+    try:
+        anchor = conn.execute("SELECT root, anchored_at, label FROM anchors ORDER BY id DESC LIMIT 1").fetchone()
+        if anchor is None:
+            raise RuntimeError("Anchor belum tersedia.")
+        dataset = _get_meta(conn, "dataset") or {}
+        ledger = _get_meta(conn, "ledger") or {}
+        history_count = conn.execute("SELECT COUNT(*) AS c FROM anchor_history").fetchone()["c"]
+        row_count = conn.execute("SELECT COUNT(*) AS c FROM transactions").fetchone()["c"]
+    finally:
+        conn.close()
+    return {
+        "type": "verisaka-anchor-receipt",
+        "version": 1,
+        "root": anchor["root"],
+        "anchored_at": anchor["anchored_at"],
+        "label": anchor["label"],
+        "dataset": {
+            "id": dataset.get("id"),
+            "name": dataset.get("name"),
+            "period": dataset.get("period"),
+            "region": dataset.get("region"),
+            "source": dataset.get("source"),
+            "is_synthetic": dataset.get("is_synthetic"),
+        },
+        "row_count": int(row_count),
+        "algorithm": "SHA-256",
+        "hash_bytes": 32,
+        "chain_rule": ledger.get("chain_rule", "SHA256(prev_chain | record_hash)"),
+        "merkle_rule": ledger.get("merkle_rule", "SHA256(left + right); odd node duplicated"),
+        "anchor_history_count": int(history_count),
+        "issued_at": _utc_now(),
+        "note": (
+            "Simpan file ini di luar server. Verifikasi luring memakai root ini sebagai pembanding "
+            "agar perubahan data dan anchor di server yang sama tetap terdeteksi."
+        ),
+    }
+
+
+def simulate_threshold(critical: float = 75.0, medium: float = 50.0) -> dict[str, Any]:
+    """What-if risk threshold simulation over the active dataset."""
+    c = float(critical)
+    m = float(medium)
+    if not (0 <= m < c <= 100):
+        raise ValueError("Ambang harus memenuhi 0 ≤ Sedang < Kritis ≤ 100.")
+    conn = _connect()
+    try:
+        rows = conn.execute("SELECT risk_score, amount, is_injected, risk_level FROM transactions").fetchall()
+        ev = _get_meta(conn, "eval") or {}
+    finally:
+        conn.close()
+    total = len(rows)
+    counts = {"Kritis": 0, "Sedang": 0, "Rendah": 0}
+    amounts = {"Kritis": 0, "Sedang": 0, "Rendah": 0}
+    tp = fp = fn = tn = 0
+    baseline_flagged = 0
+    for r in rows:
+        score = float(r["risk_score"])
+        amount = int(r["amount"])
+        if score >= c:
+            level = "Kritis"
+        elif score >= m:
+            level = "Sedang"
+        else:
+            level = "Rendah"
+        counts[level] += 1
+        amounts[level] += amount
+        flagged = level != "Rendah"
+        injected = bool(r["is_injected"])
+        if r["risk_level"] != "Rendah":
+            baseline_flagged += 1
+        if flagged and injected:
+            tp += 1
+        elif flagged and not injected:
+            fp += 1
+        elif not flagged and injected:
+            fn += 1
+        else:
+            tn += 1
+    has_gt = bool(ev.get("has_ground_truth"))
+    metrics = None
+    if has_gt:
+        precision = tp / (tp + fp) if (tp + fp) else 0.0
+        recall = tp / (tp + fn) if (tp + fn) else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
+        metrics = {
+            "precision": round(precision, 4),
+            "recall": round(recall, 4),
+            "f1": round(f1, 4),
+            "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+        }
+    flagged = counts["Kritis"] + counts["Sedang"]
+    return {
+        "critical": c,
+        "medium": m,
+        "total": total,
+        "counts": counts,
+        "amounts": amounts,
+        "flagged": flagged,
+        "flagged_pct": round(flagged / total * 100, 2) if total else 0.0,
+        "flagged_amount": amounts["Kritis"] + amounts["Sedang"],
+        "baseline_flagged": baseline_flagged,
+        "delta_flagged": flagged - baseline_flagged,
+        "has_ground_truth": has_gt,
+        "metrics": metrics,
+    }
+
+
+def diagnose_damage() -> dict[str, Any]:
+    """Compare current rows with the clean snapshot and list exact field changes."""
+    label_map = {
+        "id": "ID", "village": "Desa", "district": "Kecamatan", "category": "Kategori",
+        "recipient": "Penerima", "channel": "Metode", "amount": "Nominal", "submitted_at": "Waktu input",
+    }
+    fields = ("id", "village", "district", "category", "recipient", "channel", "amount", "submitted_at")
+    conn = _connect()
+    try:
+        integrity = check_integrity(conn)
+        current_meta = _get_meta(conn, "dataset") or {}
+        current_rows = conn.execute(
+            "SELECT idx, id, village, district, category, recipient, channel, amount, submitted_at "
+            "FROM transactions ORDER BY idx"
+        ).fetchall()
+    finally:
+        conn.close()
+    snap = _load_snapshot()
+    base = {
+        "intact": integrity["intact"],
+        "mismatch_count": integrity["mismatch_count"],
+        "tampered_ids": integrity["tampered_ids"],
+        "checked_rows": integrity["checked_rows"],
+        "snapshot_rows": 0,
+        "changes": [],
+        "missing": [],
+        "extra": [],
+    }
+    if not snap or not snap.get("rows"):
+        base["available"] = False
+        base["note"] = "Salinan bersih tidak tersedia untuk dibandingkan."
+        return base
+    snap_meta = snap.get("dataset") or {}
+    snap_rows = snap["rows"]
+    snap_by_id = {str(r.get("id")): r for r in snap_rows}
+    current_ids = {str(r["id"]) for r in current_rows}
+    changes = []
+    for row in current_rows:
+        rid = str(row["id"])
+        before_row = snap_by_id.get(rid)
+        if before_row is None:
+            base["extra"].append(rid)
+            continue
+        diffs = []
+        for field in fields:
+            before = before_row.get(field)
+            after = row["amount"] if field == "amount" else row[field]
+            if field == "amount":
+                before = int(before) if before is not None else None
+                after = int(after)
+            if before != after:
+                diffs.append({"field": field, "label": label_map.get(field, field), "before": before, "after": after})
+        if diffs:
+            changes.append({"id": rid, "index": int(row["idx"]), "changes": diffs})
+    base["missing"] = [str(r.get("id")) for r in snap_rows if str(r.get("id")) not in current_ids]
+    base["available"] = True
+    base["snapshot_rows"] = len(snap_rows)
+    base["dataset_matches"] = (snap_meta.get("id") == current_meta.get("id")) if (snap_meta.get("id") and current_meta.get("id")) else True
+    base["changes"] = changes
+    if not base["dataset_matches"]:
+        base["note"] = "Salinan bersih berasal dari dataset lain; perbandingan field tidak dapat dipakai."
+    return base
+
+
+def set_review(record_id: str, status: str, note: str = "") -> dict[str, Any]:
+    rid = str(record_id or "").strip()
+    if not rid:
+        raise ValueError("ID record wajib diisi.")
+    status = str(status or "baru").strip()
+    if status not in VALID_REVIEWS:
+        raise ValueError("Status tindak lanjut tidak dikenali.")
+    note = str(note or "").strip()[:1000]
+    conn = _connect()
+    try:
+        if conn.execute("SELECT 1 FROM transactions WHERE id = ?", (rid,)).fetchone() is None:
+            raise KeyError(rid)
+        now = _utc_now()
+        with conn:
+            if status == "baru" and not note:
+                conn.execute("DELETE FROM reviews WHERE record_id = ?", (rid,))
+            else:
+                conn.execute(
+                    "INSERT INTO reviews(record_id, status, note, updated_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(record_id) DO UPDATE SET status = excluded.status, note = excluded.note, updated_at = excluded.updated_at",
+                    (rid, status, note, now),
+                )
+    finally:
+        conn.close()
+    return {"record_id": rid, "status": status, "note": note, "updated_at": now, "label": REVIEW_LABELS[status]}
 
 
 def verify_external(record_id: str, leaf_hash: str, proof: list[dict[str, str]], root: str) -> dict[str, Any]:

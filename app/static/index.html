@@ -15,6 +15,8 @@
 </head>
 <body>
 
+<a class="skip-link" href="#mainContent">Lewati ke konten</a>
+
 <div class="ambient" aria-hidden="true">
   <span class="orb orb-a"></span>
   <span class="orb orb-b"></span>
@@ -62,6 +64,9 @@
   <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/><circle cx="12" cy="4.4" r=".9" fill="currentColor" stroke="none" opacity=".7"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.8" y="6" width="18.4" height="12" rx="3"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14h8"/></symbol>
   <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><circle cx="12" cy="12" r="4.2"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><path d="M12 1.8v3M12 19.2v3M1.8 12h3M19.2 12h3" opacity=".65"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3.3-3.3a4 4 0 0 0-5.7-5.7l-1.5 1.6"/><path d="M14 10a4 4 0 0 0-5.7 0L5 13.3a4 4 0 0 0 5.7 5.7l1.5-1.6"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13l2.5-7h11L20 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5z"/><path d="M4 13h4.5l1 2.5h5l1-2.5H20"/></symbol>
 </svg>
 
 <div class="sidebar-overlay" id="sidebarOverlay"></div>
@@ -113,6 +118,13 @@
         <span class="nav-text">Bukti &amp; Eksperimen</span>
       </button>
     </nav>
+    <div class="side-extra">
+      <button class="nav-item tour-entry" id="tourStartBtn" type="button">
+        <svg class="icon"><use href="#i-play"/></svg>
+        <span class="nav-text">Tur demo</span>
+        <span class="nav-badge">60 dtk</span>
+      </button>
+    </div>
 
     <div class="side-spacer"></div>
 
@@ -122,6 +134,10 @@
         <span class="skeleton-line w-90"></span>
       </div>
     </div>
+
+    <button type="button" class="side-fx-toggle" id="fxToggleBtn" aria-pressed="false" title="Matikan blur dan animasi berat">
+      <svg class="icon"><use href="#i-eye"/></svg><span>Mode hemat efek</span>
+    </button>
 
     <div class="side-foot">
       <span class="side-foot-dot"></span>
@@ -159,8 +175,9 @@
       </div>
     </header>
 
-    <main class="content">
+    <main class="content" id="mainContent">
       <div id="globalAlert" class="global-alert" hidden></div>
+      <div class="demo-notice" id="demoNotice" hidden></div>
 
       <!-- ============ TAB: AUDIT AI ============ -->
       <section class="tab-panel active" id="tab-audit" aria-label="Audit AI">
@@ -208,6 +225,31 @@
           </article>
         </div>
 
+        <article class="panel simulator-panel" id="simulatorPanel">
+          <div class="panel-title-row">
+            <div>
+              <h3>Simulator Ambang Risiko</h3>
+              <p>Geser ambang Kritis dan Sedang untuk melihat jumlah temuan berubah. Untuk data sintetis, presisi dan recall dihitung terhadap label anomali.</p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="simResetBtn"><svg class="icon"><use href="#i-reset"/></svg><span>Kembalikan 75 / 50</span></button>
+          </div>
+          <div class="sim-grid">
+            <div class="sim-controls">
+              <div class="sim-control">
+                <label for="simCritical">Ambang Kritis <strong id="simCriticalVal">75</strong></label>
+                <input type="range" id="simCritical" min="55" max="95" value="75" step="1">
+                <small>Skor di atas ambang ini masuk risiko Kritis.</small>
+              </div>
+              <div class="sim-control">
+                <label for="simMedium">Ambang Ditandai <strong id="simMediumVal">50</strong></label>
+                <input type="range" id="simMedium" min="10" max="74" value="50" step="1">
+                <small>Skor di antara kedua ambang masuk risiko Sedang.</small>
+              </div>
+            </div>
+            <div class="sim-results" id="simResults"><div class="panel-loading"><span class="spinner"></span> Menghitung simulasi…</div></div>
+          </div>
+        </article>
+
         <article class="panel table-panel">
           <div class="panel-head table-head">
             <div class="table-title">
@@ -244,8 +286,18 @@
                 <option value="50">50 / halaman</option>
               </select>
             </div>
+            <div class="select-wrap">
+              <select id="reviewFilter" aria-label="Filter tindak lanjut">
+                <option value="all">Semua tindak lanjut</option>
+                <option value="baru">Baru</option>
+                <option value="ditinjau">Ditinjau</option>
+                <option value="tindak_lanjut">Tindak lanjut</option>
+                <option value="false_positive">False positive</option>
+              </select>
+            </div>
             <button type="button" class="btn btn-ghost btn-sm filter-reset" id="clearFiltersBtn" hidden><svg class="icon"><use href="#i-x"/></svg><span>Reset filter</span></button>
             <button type="button" class="btn btn-ghost btn-sm" id="exportCsvBtn"><svg class="icon"><use href="#i-download"/></svg><span>Ekspor CSV</span></button>
+            <button type="button" class="btn btn-ghost btn-sm" id="reportBtn"><svg class="icon"><use href="#i-file"/></svg><span>Laporan</span></button>
           </div>
           <div class="table-scroll-hint"><svg class="icon"><use href="#i-arrow-right"/></svg> Geser ke samping untuk melihat semua kolom</div>
           <div class="table-wrap">
@@ -305,6 +357,10 @@
               <span class="btn-label"><svg class="icon"><use href="#i-shield"/></svg> Verifikasi Integritas</span>
               <svg class="icon btn-arrow"><use href="#i-arrow-right"/></svg>
             </button>
+            <div class="verify-local-note"><svg class="icon"><use href="#i-check"/></svg><span>Setelah server menjawab, bukti Merkle dihitung ulang langsung di browser ini.</span></div>
+            <div class="verify-extra-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="verifyOfflineBtn"><svg class="icon"><use href="#i-lock"/></svg> Verifikasi proof luring (JSON)</button>
+            </div>
             <div class="verify-error" id="verifyError" hidden></div>
             <div class="verify-history">
               <div class="history-head">
@@ -386,6 +442,7 @@
         <span id="dropzoneSub">Maksimal 8 MB dan 25.000 baris · pemisah koma, titik koma, atau tab</span>
         <div class="dropzone-file" id="dropzoneFile" hidden></div>
       </div>
+      <div class="import-preview" id="importPreview" hidden></div>
       <div class="import-format">
         <div class="format-head">
           <strong>Format yang didukung</strong>
@@ -465,6 +522,56 @@
       <span><kbd>↑</kbd><kbd>↓</kbd> pilih</span>
       <span><kbd>Enter</kbd> jalankan</span>
       <span class="cmd-foot-brand">VERISAKA Command</span>
+    </div>
+  </div>
+</div>
+
+<!-- ================= MODAL: VERIFIKASI LURING ================= -->
+<div class="modal-backdrop" id="offlineModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="offlineTitle">
+    <div class="modal-head">
+      <div>
+        <span class="kicker">Verifikasi lokal</span>
+        <h3 id="offlineTitle">Verifikasi proof JSON tanpa server</h3>
+      </div>
+      <button type="button" class="icon-btn modal-close" data-close-modal="offlineModal" aria-label="Tutup"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-lead">Tempel bukti JSON dari Inspector atau Verifier. Browser menghitung ulang SHA-256, leaf, dan proof path memakai Web Crypto. Tidak ada permintaan ke API verifikasi.</p>
+      <div class="field">
+        <div class="field-label"><label for="offlineJson">Proof JSON</label><span class="field-hint">wajib</span></div>
+        <textarea id="offlineJson" rows="7" spellcheck="false" autocomplete="off" placeholder='{"record": {...}, "prev_chain": "...", "proof": [...], "anchor_root": "..."}'></textarea>
+      </div>
+      <div class="field">
+        <div class="field-label"><label for="offlineRoot">Anchor root dari bukti anchor <span class="optional">(opsional, disarankan)</span></label></div>
+        <input type="text" id="offlineRoot" placeholder="Tempel root 64 karakter dari receipt anchor" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="offline-result" id="offlineResult" hidden></div>
+      <div class="modal-error" id="offlineError" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-ghost" data-close-modal="offlineModal">Tutup</button>
+      <button type="button" class="btn btn-primary" id="offlineVerifyBtn"><span class="btn-label"><svg class="icon"><use href="#i-lock"/></svg> Verifikasi di Browser</span></button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= TUR DEMO ================= -->
+<div class="tour-layer" id="tourLayer" hidden>
+  <div class="tour-spot" id="tourSpot"></div>
+  <div class="tour-card" id="tourCard" role="dialog" aria-modal="false" aria-labelledby="tourTitle">
+    <div class="tour-top">
+      <span class="tour-step" id="tourStep">1 / 5</span>
+      <button type="button" class="icon-btn" id="tourClose" aria-label="Tutup tur"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+    <h4 id="tourTitle"></h4>
+    <p id="tourBody"></p>
+    <div class="tour-actions">
+      <button type="button" class="text-link" id="tourSkip">Lewati tur</button>
+      <div class="tour-nav">
+        <button type="button" class="btn btn-ghost btn-sm" id="tourPrev">Kembali</button>
+        <button type="button" class="btn btn-primary btn-sm" id="tourNext">Lanjut</button>
+      </div>
     </div>
   </div>
 </div>

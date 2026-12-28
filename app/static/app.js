@@ -25,12 +25,22 @@
     nominal_bulat: ['Nominal bulat besar', 'Kelipatan Rp 100 juta'],
     __all__: ['Aturan audit', 'Gabungan seluruh aturan'],
   };
+  const REVIEW_LABELS = {
+    baru: 'Baru', ditinjau: 'Ditinjau', tindak_lanjut: 'Tindak lanjut', false_positive: 'False positive',
+  };
+  const FIELD_LABELS = {
+    id: 'ID record', village: 'Desa', district: 'Kecamatan', category: 'Kategori',
+    recipient: 'Penerima', channel: 'Metode', amount: 'Nominal', submitted_at: 'Waktu input',
+  };
   const EXP_DEFAULT = () => ({ loaded: false, loading: false, summary: null, latency: null, latencyLoading: false, error: null, latencyError: null });
 
   const state = {
     overview: null,
     activeTab: 'audit',
-    tx: { page: 1, risk: 'all', search: '', category: '', sort: 'ledger', pageSize: PAGE_SIZE, data: null, loading: false, expanded: null, seq: 0 },
+    config: { demo_mode: true, admin_token_required: false },
+    tx: { page: 1, risk: 'all', search: '', category: '', review: 'all', sort: 'ledger', pageSize: PAGE_SIZE, data: null, loading: false, expanded: null, seq: 0 },
+    sim: { critical: 75, medium: 50, data: null, loading: false, error: null, seq: 0 },
+    diagnosis: null,
     proof: null,
     proofLoading: false,
     proofError: null,
@@ -41,6 +51,9 @@
     exp: EXP_DEFAULT(),
     history: loadHistory(),
     pendingFile: null,
+    pendingText: '',
+    pendingPreview: null,
+    tour: { active: false, index: 0, timer: null },
   };
 
   /* ------------------------------------------------------------------------
@@ -250,6 +263,7 @@
 
     if (!opts.skipLoad) {
       if (tab === 'audit' && !state.tx.data && !state.tx.loading) loadTransactions();
+      if (tab === 'audit' && !state.sim.data && !state.sim.loading && !state.sim.error) loadSimulator();
       if (tab === 'merkle' && !state.proof && !state.proofLoading) loadProof();
       if (tab === 'experiments' && !state.exp.loaded && !state.exp.loading) loadExperiments();
     }
@@ -330,7 +344,7 @@
       <div class="alert-actions">
         <button type="button" class="btn btn-sm btn-danger" data-action="goto-tamper">${icon('eye')} Buka Inspector</button>
         <button type="button" class="btn btn-sm btn-ghost" data-action="goto-verify">${icon('verify')} Verifikasi Publik</button>
-        <button type="button" class="btn btn-sm btn-ghost" data-action="restore" ${integ._restoring ? 'disabled' : ''}>${icon('reset')} Pulihkan Data</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-action="restore" ${integ._restoring ? 'disabled' : ''} ${state.config.demo_mode === false ? 'disabled title="Mode demo nonaktif"' : ''}>${icon('reset')} Pulihkan Data</button>
       </div>`;
   }
 
@@ -523,7 +537,7 @@
     state.tx.loading = true;
     const params = new URLSearchParams({
       page: String(state.tx.page), page_size: String(state.tx.pageSize), risk: state.tx.risk, search: state.tx.search,
-      category: state.tx.category, sort: state.tx.sort,
+      category: state.tx.category, review: state.tx.review, sort: state.tx.sort,
     });
     $('#txBody').classList.add('is-fetching');
     try {
@@ -553,6 +567,10 @@
       const hit = rulesHit.includes(key);
       return `<span class="rule-chip ${hit ? 'hit' : ''}" title="${esc(desc)}">${hit ? '● ' : '○ '}${esc(label)}</span>`;
     }).join('');
+    const reviewStatus = item.review_status || 'baru';
+    const reviewOptions = Object.entries(REVIEW_LABELS).map(([key, label]) =>
+      `<option value="${key}" ${reviewStatus === key ? 'selected' : ''}>${label}</option>`
+    ).join('');
     return `
       <tr class="tx-detail-row"><td colspan="7">
         <div class="tx-detail">
@@ -579,8 +597,23 @@
               </div>
             </div>
           </div>
+          <div class="review-box">
+            <div class="detail-title">Tindak lanjut temuan</div>
+            <div class="review-form">
+              <select data-review-status="${esc(item.id)}" aria-label="Status tindak lanjut ${esc(item.id)}">${reviewOptions}</select>
+              <textarea data-review-note="${esc(item.id)}" rows="2" placeholder="Catatan auditor (opsional)…" aria-label="Catatan tindak lanjut ${esc(item.id)}">${esc(item.review_note || '')}</textarea>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="save-review" data-id="${esc(item.id)}">${icon('check')} Simpan tindak lanjut</button>
+            </div>
+          </div>
         </div>
       </td></tr>`;
+  }
+
+  function reviewChip(item) {
+    const key = item.review_status || 'baru';
+    if (key === 'baru' && !item.review_note) return '';
+    const label = REVIEW_LABELS[key] || key;
+    return `<span class="review-chip ${esc(key)}">${esc(label)}</span>`;
   }
 
   function renderTransactions() {
@@ -588,14 +621,14 @@
     const tbody = $('#txBody');
     tbody.classList.remove('is-fetching');
     if (!data) return;
-    const activeFilter = state.tx.risk !== 'all' || state.tx.category || state.tx.search;
+    const activeFilter = state.tx.risk !== 'all' || state.tx.category || state.tx.search || state.tx.review !== 'all';
     const clearBtn = $('#clearFiltersBtn');
     if (clearBtn) clearBtn.hidden = !activeFilter;
     $('#tableSubtitle').textContent = activeFilter
       ? `${fmtNum(data.total)} transaksi cocok dengan filter aktif · klik baris untuk melihat alasan lengkap`
       : `Seluruh transaksi beserta skor dan alasan dari AI Watchdog · klik baris untuk detail`;
     if (!data.items.length) {
-      tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><strong>Tidak ada transaksi yang cocok</strong>Coba ubah filter risiko, kategori, atau kata kunci pencarian.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><strong>Tidak ada transaksi yang cocok</strong>Coba ubah filter risiko, kategori, tindak lanjut, atau kata kunci pencarian.</div></td></tr>`;
       $('#txFooter').innerHTML = '';
       return;
     }
@@ -605,7 +638,7 @@
         <tr class="tx-row ${expanded ? 'expanded' : ''}" data-id="${esc(item.id)}" tabindex="0" aria-expanded="${expanded}">
           <td>
             <div class="tx-recipient" title="${esc(item.recipient)}">${esc(item.recipient)}</div>
-            <div class="tx-id-line"><span class="mono">${esc(item.id)}</span><span class="tx-village">· ${esc(item.village)}</span></div>
+            <div class="tx-id-line"><span class="mono">${esc(item.id)}</span><span class="tx-village">· ${esc(item.village)}</span>${reviewChip(item)}</div>
           </td>
           <td><span class="chip">${esc(item.category)}</span></td>
           <td class="amount">${fmtRp(item.amount)}</td>
@@ -640,19 +673,22 @@
     state.tx.risk = 'all';
     state.tx.category = '';
     state.tx.search = '';
+    state.tx.review = 'all';
     state.tx.page = 1;
     state.tx.expanded = null;
     const search = $('#txSearch');
     if (search) search.value = '';
     const cat = $('#categoryFilter');
     if (cat) cat.value = '';
+    const rev = $('#reviewFilter');
+    if (rev) rev.value = 'all';
     renderRiskFilter();
     loadTransactions();
   }
 
   function exportAuditCsv() {
     const params = new URLSearchParams({
-      risk: state.tx.risk, search: state.tx.search, category: state.tx.category, sort: state.tx.sort,
+      risk: state.tx.risk, search: state.tx.search, category: state.tx.category, review: state.tx.review, sort: state.tx.sort,
     });
     const link = document.createElement('a');
     link.href = `/api/transactions/export.csv?${params.toString()}`;
@@ -700,6 +736,11 @@
       const p = await api(url);
       if (seq !== state.proofSeq) return;
       state.proof = p;
+      state.diagnosis = null;
+      if (p.integrity && !p.integrity.intact) {
+        try { state.diagnosis = await api('/api/ledger/diagnose'); } catch (err) { state.diagnosis = null; }
+      }
+      if (seq !== state.proofSeq) return;
       state.proofLoading = false;
       renderMerkle();
     } catch (err) {
@@ -727,6 +768,7 @@
     const rec = p.record || {};
     const firstReason = (rec.reasons && rec.reasons[0]) || '—';
     const computedRoot = p.trace && p.trace.length ? p.trace[p.trace.length - 1].parent : p.current_leaf;
+    const demoOn = state.config.demo_mode !== false;
 
     const mismatchHtml = !okLedger ? `
       <div class="mismatch-box">
@@ -735,6 +777,31 @@
           ? `<ul>${integ.mismatches.map((m) => `<li><span class="mono">${esc(m.id)}</span><span>${esc(m.reason)}</span></li>`).join('')}</ul>`
           : `<div>${esc(integ.note || 'Merkle Root tidak cocok dengan anchor.')}</div>`}
       </div>` : '';
+    const diag = state.diagnosis;
+    const diagChanges = diag && diag.available && diag.dataset_matches !== false ? (diag.changes || []) : [];
+    const diagMissing = diag && diag.available && diag.dataset_matches !== false ? (diag.missing || []) : [];
+    const diagExtra = diag && diag.available && diag.dataset_matches !== false ? (diag.extra || []) : [];
+    let diagnosisHtml = '';
+    if (!okLedger && diagChanges.length) {
+      const changeValue = (field, value) => {
+        if (field === 'amount') return fmtRp(value);
+        if (field === 'submitted_at') return fmtDateTime(value);
+        return value == null ? '—' : String(value);
+      };
+      const rows = diagChanges.map((ch) => `
+        <div class="diag-row">
+          <div class="diag-id"><span class="mono">${esc(ch.id)}</span><small>baris #${fmtNum(ch.index + 1)}</small></div>
+          <div class="diag-changes">${ch.changes.map((c) => `<span class="diag-change"><b>${esc(c.label)}</b><s>${esc(changeValue(c.field, c.before))}</s>${icon('arrow-right')}<strong>${esc(changeValue(c.field, c.after))}</strong></span>`).join('')}</div>
+        </div>`).join('');
+      diagnosisHtml = `
+        <div class="diag-box">
+          <strong>${icon('target')} Diagnosis kerusakan vs salinan bersih</strong>
+          <p>Perubahan field ditemukan pada ${fmtNum(diagChanges.length)} record${diagMissing.length || diagExtra.length ? ` · ${fmtNum(diagMissing.length)} hilang · ${fmtNum(diagExtra.length)} tambahan` : ''}.</p>
+          <div class="diag-list">${rows}</div>
+          ${diagMissing.length ? `<div class="diag-extra">Record hilang: ${diagMissing.map((id) => `<span class="mono">${esc(id)}</span>`).join(', ')}</div>` : ''}
+          ${diagExtra.length ? `<div class="diag-extra">Record tambahan: ${diagExtra.map((id) => `<span class="mono">${esc(id)}</span>`).join(', ')}</div>` : ''}
+        </div>`;
+    }
 
     const statusCard = `
       <article class="status-card ${okLedger ? 'valid' : 'invalid'}">
@@ -756,8 +823,33 @@
           <div class="integrity-cell"><span>Proof steps</span><strong>${fmtNum(p.proof_length)} langkah</strong></div>
           <div class="integrity-cell"><span>Ukuran root</span><strong>32 byte</strong></div>
         </div>
-        ${mismatchHtml}
+                  ${mismatchHtml}
+        ${diagnosisHtml}
         <div class="status-timestamp">Di-anchor ${esc(fmtUtcToWib(p.anchored_at))} · ${okLedger ? 'pemeriksaan ulang' : 'terakhir diperiksa'} ${fmtNum(integ.checked_rows || p.row_count)} record dalam ${fmtMs(integ.elapsed_ms || 0)} ms.</div>
+      </article>`;
+
+    const hist = (state.overview && state.overview.anchor_history) || [];
+    const historyHtml = hist.slice(0, 5).map((h) => `
+      <li class="anchor-hist-row">
+        <span class="anchor-hist-dot"></span>
+        <div>
+          <strong class="mono">${esc(shortHash(h.root, 12, 6))}</strong>
+          <small>${esc(fmtUtcToWib(h.anchored_at))} · ${fmtNum(h.row_count || 0)} record</small>
+          <span class="anchor-hist-reason">${esc(h.reason || 'Anchor')}</span>
+        </div>
+      </li>`).join('');
+    const anchorCard = `
+      <article class="panel anchor-card">
+        <div class="anchor-card-head">
+          <div><h3>Bukti Anchor &amp; Riwayat</h3><p>Simpan receipt root di luar server. Verifikasi luring memakai root ini agar perubahan data dan anchor di server yang sama tetap terdeteksi.</p></div>
+          <span class="anchor-card-icon">${icon('shield')}</span>
+        </div>
+        <div class="anchor-card-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-action="download-receipt">${icon('download')} Unduh receipt anchor</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="offline-verify">${icon('lock')} Verifikasi luring</button>
+        </div>
+        <div class="anchor-history-title">Riwayat anchor <span>${fmtNum(hist.length)} terbaru</span></div>
+        ${historyHtml ? `<ol class="anchor-history">${historyHtml}</ol>` : '<div class="exp-note">Belum ada riwayat anchor.</div>'}
       </article>`;
 
     const pickerCard = `
@@ -783,6 +875,7 @@
       </article>`;
 
     let tamperCard;
+    const demoNote = demoOn ? '' : `<div class="notice-box info">${icon('lock')}<div><strong>Mode demo nonaktif.</strong> Aksi ubah data (tamper, generate, impor, reset) dikunci di server ini. Set <span class="mono">VERISAKA_DEMO_MODE=1</span> untuk mengaktifkannya.</div></div>`;
     if (okLedger && !state.tamperResult) {
       tamperCard = `
         <article class="panel tamper-card">
@@ -790,12 +883,13 @@
             <span class="tamper-icon">${icon('zap')}</span>
             <div><h3>Simulasi Tampering</h3><p>Ubah data langsung di SQLite tanpa memperbarui anchor. Sistem harus mendeteksinya.</p></div>
           </div>
+          ${demoNote}
           <div class="mode-options">
             <label class="mode-option"><input type="radio" name="tamperMode" value="silent" ${state.tamperMode === 'silent' ? 'checked' : ''}><span class="mode-radio"></span><div><strong>Ubah nominal (senyap)</strong><small>Hanya nominal di database yang berubah.</small></div></label>
             <label class="mode-option"><input type="radio" name="tamperMode" value="rehash" ${state.tamperMode === 'rehash' ? 'checked' : ''}><span class="mode-radio"></span><div><strong>Ubah nominal + hash ulang lokal</strong><small>Hash baris diperbarui; anchor tetap lama.</small></div></label>
           </div>
           <div class="tamper-btn-row">
-            <button type="button" class="btn btn-danger" data-action="tamper">${icon('zap')} <span>Simulasikan Tampering</span></button>
+            <button type="button" class="btn btn-danger" data-action="tamper" ${demoOn ? '' : 'disabled'}>${icon('zap')} <span>Simulasikan Tampering</span></button>
           </div>
         </article>`;
     } else {
@@ -806,6 +900,7 @@
             <span class="tamper-icon">${icon(okLedger ? 'zap' : 'alert')}</span>
             <div><h3>${okLedger ? 'Simulasi Tampering' : 'Ledger sedang termanipulasi'}</h3><p>${okLedger ? 'Ubah data langsung di SQLite tanpa memperbarui anchor.' : 'Pulihkan salinan bersih untuk mengembalikan ledger dan melakukan simulasi baru.'}</p></div>
           </div>
+          ${demoNote}
           ${tr ? `<div class="tamper-result">
             <strong>Perubahan berhasil diterapkan di SQLite</strong>
             Record <span class="mono">${esc(tr.record_id)}</span> · mode ${tr.mode === 'silent' ? 'senyap' : 'hash ulang lokal'}.
@@ -813,7 +908,7 @@
             <div class="digit-change">Digit ke-${tr.changed_digit.position_from_left} diubah: ${tr.changed_digit.old} → ${tr.changed_digit.new}. Anchor tidak diperbarui.</div>
           </div>` : ''}
           <div class="tamper-btn-row">
-            ${okLedger ? `<button type="button" class="btn btn-danger" data-action="tamper">${icon('zap')} <span>Simulasikan Tampering</span></button>` : `<button type="button" class="btn btn-primary" data-action="restore">${icon('reset')} <span>Pulihkan Data Bersih</span></button>`}
+            ${okLedger ? `<button type="button" class="btn btn-danger" data-action="tamper" ${demoOn ? '' : 'disabled'}>${icon('zap')} <span>Simulasikan Tampering</span></button>` : `<button type="button" class="btn btn-primary" data-action="restore" ${demoOn ? '' : 'disabled'}>${icon('reset')} <span>Pulihkan Data Bersih</span></button>`}
           </div>
         </article>`;
     }
@@ -879,6 +974,7 @@
       <div class="merkle-layout">
         <aside class="merkle-side">
           ${statusCard}
+          ${anchorCard}
           ${pickerCard}
           ${tamperCard}
         </aside>
@@ -895,7 +991,9 @@
           <div class="trace">${leafItem}${stepsHtml}${finalItem}</div>
           <div class="proof-tools">
             <button type="button" class="btn btn-ghost btn-sm" data-action="copy-proof">${icon('copy')} Salin bukti JSON</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="download-proof">${icon('download')} Unduh bukti JSON</button>
             <button type="button" class="btn btn-ghost btn-sm" data-action="copy-leaf">${icon('copy')} Salin leaf saat ini</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="offline-verify">${icon('lock')} Verifikasi luring</button>
             <button type="button" class="btn btn-ghost btn-sm" data-action="verify-proof">${icon('verify')} Buka di Verifier Publik</button>
           </div>
         </section>
@@ -938,7 +1036,9 @@
   function resetAfterReplace(ov, opts = {}) {
     state.tx.seq += 1;
     state.proofSeq += 1;
-    state.tx = { page: 1, risk: 'all', search: '', category: '', sort: 'ledger', pageSize: PAGE_SIZE, data: null, loading: false, expanded: null, seq: state.tx.seq };
+    state.tx = { page: 1, risk: 'all', search: '', category: '', review: 'all', sort: 'ledger', pageSize: PAGE_SIZE, data: null, loading: false, expanded: null, seq: state.tx.seq };
+    state.sim = { critical: 75, medium: 50, data: null, loading: false, error: null, seq: state.sim.seq + 1 };
+    state.diagnosis = null;
     state.proof = null;
     state.proofLoading = false;
     state.proofError = null;
@@ -951,10 +1051,20 @@
     if (search) search.value = '';
     const cat = $('#categoryFilter');
     if (cat) cat.value = '';
+    const revSel = $('#reviewFilter');
+    if (revSel) revSel.value = 'all';
     const sortSel = $('#sortSelect');
     if (sortSel) sortSel.value = 'ledger';
     const pageSel = $('#pageSizeSelect');
     if (pageSel) pageSel.value = String(PAGE_SIZE);
+    const simC = $('#simCritical');
+    if (simC) simC.value = '75';
+    const simM = $('#simMedium');
+    if (simM) simM.value = '50';
+    const simCv = $('#simCriticalVal');
+    if (simCv) simCv.textContent = '75';
+    const simMv = $('#simMediumVal');
+    if (simMv) simMv.textContent = '50';
     const clearBtn = $('#clearFiltersBtn');
     if (clearBtn) clearBtn.hidden = true;
     const vid = $('#verifyRecordId');
@@ -966,6 +1076,7 @@
     renderVerifyHistory();
 
     applyOverview(ov);
+    loadSimulator(true);
     const tab = opts.tab || 'audit';
     switchTab(tab, { skipLoad: true, keepScroll: true });
     if (tab === 'audit') loadTransactions();
@@ -1062,13 +1173,19 @@
     }
     hashRows.push(`<div class="hash-row"><span class="hlabel">Anchor root</span><code>${esc(r.anchor_root)}</code><button type="button" class="copy-mini" data-vaction="copy" data-copy="${esc(r.anchor_root)}" aria-label="Salin anchor root">${icon('copy')}</button></div>`);
 
-    const bundle = JSON.stringify({
-      record_id: r.record_id, status: r.status, hash_provided: r.hash_provided, hash_matches: r.hash_matches,
-      leaf_current: r.current_leaf, leaf_committed: r.committed_leaf, proof_valid: r.proof_valid,
-      proof: r.proof, anchor_root: r.anchor_root, complexity: r.complexity,
-      verification_ms: r.verification_ms, checked_at: r.checked_at,
-    }, null, 2);
+    const local = r.local || null;
+    const localHtml = local ? `
+      <div class="local-check ${local.valid ? 'ok' : 'bad'}">
+        ${icon(local.valid ? 'check' : 'alert')}
+        <div>
+          <strong>${local.error ? `Verifikasi lokal gagal: ${esc(local.error)}` : (local.valid ? 'Dihitung ulang di browser: cocok dengan anchor.' : 'Dihitung ulang di browser: tidak cocok dengan anchor.')}</strong>
+          ${!local.error ? `<small>SHA-256 + ${fmtNum(local.steps)} langkah proof · ${fmtMs(local.ms)} ms · tanpa memanggil API verifikasi.</small>` : ''}
+        </div>
+      </div>` : '';
+    const bundleObj = proofBundleFromVerify(r);
+    const bundle = JSON.stringify(bundleObj, null, 2);
     window.__verisakaProofBundle = bundle;
+    window.__verisakaProofBundleObj = bundleObj;
 
     return `
       <div class="result-card ${valid ? 'valid' : 'invalid'}">
@@ -1096,8 +1213,12 @@
             <div class="result-cell"><span>Waktu kripto</span><strong>${fmtMs(r.crypto_ms)} ms</strong></div>
           </div>
           <div class="hash-rows">${hashRows.join('')}</div>
+          ${localHtml}
           <div class="result-actions">
             <button type="button" class="btn btn-sm solid" data-vaction="copy-proof">${icon('copy')} Salin bukti JSON</button>
+            <button type="button" class="btn btn-sm" data-vaction="download-bundle">${icon('download')} Unduh bukti JSON</button>
+            <button type="button" class="btn btn-sm" data-vaction="offline-verify">${icon('lock')} Uji luring</button>
+            <button type="button" class="btn btn-sm" data-vaction="copy-link">${icon('link')} Salin tautan</button>
             <button type="button" class="btn btn-sm" data-vaction="open-inspector">${icon('tree')} Buka di Inspector</button>
           </div>
           <details class="result-proof-details"><summary>Lihat proof JSON &amp; detail teknis</summary><pre class="result-proof-pre">${esc(bundle)}</pre></details>
@@ -1121,6 +1242,13 @@
     setBtnLoading(btn, true, `${icon('shield')} Memverifikasi…`);
     try {
       const res = await api('/api/verify', { method: 'POST', body: { record_id: id, hash: hashInput.value.trim() || null } });
+      try {
+        res.local = await verifyProofLocally({
+          record: res.record, prev_chain: res.prev_chain, proof: res.proof, anchor_root: res.anchor_root,
+        });
+      } catch (err) {
+        res.local = { valid: false, error: err.message };
+      }
       state.verify.loading = false;
       state.verify.result = res;
       state.verify.error = null;
@@ -1570,8 +1698,17 @@
     return `${bytes} B`;
   }
 
+  let importSeq = 0;
+
   function openImportModal() {
+    if (state.config.demo_mode === false) {
+      toast('Mode demo nonaktif di server. Impor data dikunci.', 'info', 3600);
+      return;
+    }
     state.pendingFile = null;
+    state.pendingText = '';
+    state.pendingPreview = null;
+    importSeq += 1;
     const input = $('#fileInput');
     if (input) input.value = '';
     $('#dropzone').classList.remove('has-file', 'dragover');
@@ -1579,53 +1716,156 @@
     $('#dropzoneSub').textContent = 'Maksimal 8 MB dan 25.000 baris · pemisah koma, titik koma, atau tab';
     $('#dropzoneFile').hidden = true;
     $('#dropzoneFile').innerHTML = '';
+    const preview = $('#importPreview');
+    if (preview) { preview.hidden = true; preview.innerHTML = ''; }
     $('#importSubmit').disabled = true;
     hideModalError('importError');
     openModal('importModal');
   }
 
-  function handleImportFile(file) {
+  async function handleImportFile(file) {
     if (!file) return;
     hideModalError('importError');
+    const preview = $('#importPreview');
     const name = file.name || 'dataset.csv';
     if (!/\.(csv|txt)$/i.test(name)) {
       state.pendingFile = null;
+      state.pendingPreview = null;
       showModalError('importError', 'Format file harus .csv atau .txt.');
       return;
     }
     if (file.size > 8 * 1024 * 1024) {
       state.pendingFile = null;
+      state.pendingPreview = null;
       showModalError('importError', 'Ukuran file melebihi batas 8 MB.');
       return;
     }
     state.pendingFile = file;
+    state.pendingPreview = null;
     $('#dropzone').classList.add('has-file');
     $('#dropzoneTitle').textContent = 'File siap diproses';
     $('#dropzoneSub').textContent = 'Klik atau tarik file lain untuk mengganti pilihan.';
     $('#dropzoneFile').hidden = false;
     $('#dropzoneFile').innerHTML = `${icon('file')}<span>${esc(name)} · ${fmtFileSize(file.size)}</span>`;
-    $('#importSubmit').disabled = false;
+    $('#importSubmit').disabled = true;
+    if (preview) {
+      preview.hidden = false;
+      preview.innerHTML = '<div class="panel-loading"><span class="spinner"></span> Membaca dan memvalidasi CSV…</div>';
+    }
+    try {
+      const text = await file.text();
+      if (state.pendingFile !== file) return;
+      state.pendingText = text;
+      await refreshImportPreview(null);
+    } catch (err) {
+      if (preview) { preview.hidden = true; preview.innerHTML = ''; }
+      showModalError('importError', err.message || 'Gagal membaca file CSV.');
+    }
+  }
+
+  function currentImportMapping() {
+    const mapping = {};
+    $$('#importPreview select[data-map-field]').forEach((sel) => {
+      if (sel.value !== '') mapping[sel.dataset.mapField] = Number(sel.value);
+    });
+    return mapping;
+  }
+
+  function renderImportPreview(data) {
+    const preview = $('#importPreview');
+    const submit = $('#importSubmit');
+    if (!preview) return;
+    const fields = ['id', 'village', 'district', 'category', 'recipient', 'channel', 'amount', 'submitted_at'];
+    const optionsFor = (col) => `<option value="">— tidak dipakai —</option>` + (data.header_options || []).map((o) =>
+      `<option value="${o.index}" ${col && col.index === o.index ? 'selected' : ''}>${esc(o.label)}</option>`
+    ).join('');
+    const mappingHtml = fields.map((field) => {
+      const col = (data.columns || []).find((c) => c.field === field) || null;
+      return `<label class="map-field"><span>${esc(FIELD_LABELS[field] || field)}${col && col.required ? ' <b>*</b>' : ''}</span><select data-map-field="${field}" aria-label="Kolom untuk ${esc(FIELD_LABELS[field] || field)}">${optionsFor(col)}</select></label>`;
+    }).join('');
+    const missing = data.missing_required || [];
+    const errors = data.errors || [];
+    const summary = `
+      <div class="preview-summary">
+        <span><strong>${fmtNum(data.total_rows || 0)}</strong> baris data</span>
+        <span><strong>${fmtNum(data.valid_count || 0)}</strong> valid</span>
+        <span class="err ${errors.length ? 'has' : ''}"><strong>${fmtNum(data.error_count || 0)}</strong> bermasalah</span>
+        <span class="tag">${data.delimiter === ';' ? 'Pemisah titik koma' : data.delimiter === '\t' ? 'Pemisah tab' : 'Pemisah koma'}</span>
+      </div>`;
+    const sampleHtml = (data.sample || []).length ? `
+      <div class="preview-table-wrap">
+        <table class="preview-table">
+          <thead><tr><th>ID</th><th>Desa</th><th>Kategori</th><th>Penerima</th><th class="num">Nominal</th><th>Waktu</th></tr></thead>
+          <tbody>${data.sample.map((r) => `<tr><td class="mono">${esc(r.id)}</td><td>${esc(r.village)}</td><td>${esc(r.category)}</td><td>${esc(r.recipient)}</td><td class="num">${esc(fmtRp(r.amount))}</td><td>${esc(fmtDateTime(r.submitted_at))}</td></tr>`).join('')}</tbody>
+        </table>
+      </div>` : '';
+    const errorHtml = errors.length ? `<ul class="preview-errors">${errors.slice(0, 5).map((e) => `<li>Baris ${fmtNum(e.line)}: ${esc(e.message)}</li>`).join('')}</ul>${data.error_count > 5 ? `<div class="exp-note">Dan ${fmtNum(data.error_count - 5)} baris bermasalah lainnya.</div>` : ''}` : '';
+    const missingHtml = missing.length ? `<div class="notice-box">${icon('alert')}<div><strong>Kolom wajib belum dipetakan:</strong> ${esc(missing.join(', '))}.</div></div>` : '';
+    preview.innerHTML = `
+      <div class="preview-head"><strong>Pratinjau &amp; pemetaan kolom</strong><span class="badge-soft">${data.valid ? 'Siap diimpor' : 'Perlu diperbaiki'}</span></div>
+      <div class="map-grid">${mappingHtml}</div>
+      ${summary}${missingHtml}${errorHtml}${sampleHtml}
+      <div class="exp-note">Ubah pemetaan bila ada kolom yang belum tepat. Data belum berubah sampai tombol Proses &amp; Anchor ditekan.</div>`;
+    preview.hidden = false;
+    submit.disabled = !data.valid;
+    if (missing.length) showModalError('importError', 'Kolom wajib belum dipetakan: ' + missing.join(', ') + '.');
+    else if (errors.length) showModalError('importError', `Ditemukan ${fmtNum(data.error_count)} baris bermasalah. Perbaiki file atau pemetaan.`);
+    else hideModalError('importError');
+  }
+
+  async function refreshImportPreview(mapping) {
+    if (!state.pendingText) return;
+    const seq = ++importSeq;
+    const preview = $('#importPreview');
+    const submit = $('#importSubmit');
+    submit.disabled = true;
+    try {
+      const body = { csv_text: state.pendingText };
+      if (mapping) body.mapping = mapping;
+      const data = await api('/api/import/preview', { method: 'POST', body });
+      if (seq !== importSeq) return;
+      state.pendingPreview = data;
+      renderImportPreview(data);
+    } catch (err) {
+      if (seq !== importSeq) return;
+      state.pendingPreview = null;
+      if (preview) { preview.hidden = true; preview.innerHTML = ''; }
+      submit.disabled = true;
+      showModalError('importError', err.message);
+    }
   }
 
   async function submitImport() {
     if (!state.pendingFile) return;
+    if (!state.pendingPreview || !state.pendingPreview.valid) {
+      showModalError('importError', 'Perbaiki pemetaan atau baris bermasalah sebelum mengimpor.');
+      return;
+    }
     const btn = $('#importSubmit');
     hideModalError('importError');
     setBtnLoading(btn, true, `${icon('zap')} Mengaudit &amp; mengunci…`);
     try {
-      const text = await state.pendingFile.text();
-      const res = await api('/api/dataset/upload', { method: 'POST', body: { filename: state.pendingFile.name, csv_text: text } });
+      const text = state.pendingText || await state.pendingFile.text();
+      const res = await api('/api/dataset/upload', {
+        method: 'POST',
+        body: { filename: state.pendingFile.name, csv_text: text, mapping: currentImportMapping() },
+      });
       setBtnLoading(btn, false);
       closeModal('importModal');
       resetAfterReplace(res.overview, { tab: 'audit' });
       toast(res.message || 'Dataset berhasil diimpor dan di-anchor.', 'success', 5200);
     } catch (err) {
       setBtnLoading(btn, false);
+      btn.disabled = !(state.pendingPreview && state.pendingPreview.valid);
       showModalError('importError', err.message);
     }
   }
 
   function openGenerateModal() {
+    if (state.config.demo_mode === false) {
+      toast('Mode demo nonaktif di server. Generate data dikunci.', 'info', 3600);
+      return;
+    }
     hideModalError('generateError');
     const ds = state.overview && state.overview.dataset;
     const sel = $('#genSize');
@@ -1668,10 +1908,15 @@
       { id: 'focus-search', group: 'Aksi', label: 'Cari transaksi di tabel', hint: '/', icon: 'search', keywords: 'filter cari cari transaksi', run: () => { switchTab('audit'); setTimeout(() => { const s = $('#txSearch'); if (s) { s.focus(); s.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 110); } },
       { id: 'verify-sample', group: 'Aksi', label: 'Verifikasi record contoh', hint: 'Otomatis', icon: 'shield', keywords: 'contoh sampel verify publik', run: async () => { switchTab('verify'); await pickVerifySample(); if ($('#verifyRecordId').value.trim()) await runVerify(); } },
       { id: 'export-csv', group: 'Aksi', label: 'Ekspor hasil audit ke CSV', hint: 'Unduh', icon: 'download', keywords: 'export csv unduh laporan excel', run: exportAuditCsv },
+      { id: 'download-report', group: 'Aksi', label: 'Unduh laporan audit (HTML)', hint: 'Siap cetak', icon: 'file', keywords: 'laporan report html cetak bagikan', run: downloadAuditReport },
+      { id: 'offline-verify', group: 'Aksi', label: 'Verifikasi proof JSON luring', hint: 'Web Crypto', icon: 'lock', keywords: 'offline luring verifikasi lokal proof json', run: () => openOfflineModal() },
+      { id: 'anchor-receipt', group: 'Aksi', label: 'Unduh receipt anchor', hint: 'Root + waktu', icon: 'shield', keywords: 'anchor receipt root bukti simpan independen', run: downloadAnchorReceipt },
       { id: 'copy-root', group: 'Aksi', label: 'Salin Merkle Root', hint: 'SHA-256', icon: 'copy', keywords: 'anchor root hash salin', run: () => { const root = state.overview && state.overview.anchor && state.overview.anchor.root; if (root) copyText(root, 'Merkle Root disalin.'); else toast('Merkle Root belum tersedia.', 'info'); } },
       { id: 'rerun-latency', group: 'Aksi', label: 'Ukur ulang benchmark latensi', hint: '100.000 record', icon: 'rotate', keywords: 'benchmark ulang latensi eksperimen', run: () => { switchTab('experiments'); if (state.exp.summary && !state.exp.latencyLoading) loadLatency(true); else if (!state.exp.loaded && !state.exp.loading) loadExperiments(); } },
-      { id: 'generate', group: 'Dataset', label: 'Generate data sintetis', hint: 'Seed & anomali', icon: 'sparkles', keywords: 'buat data sintetis demo seed', run: openGenerateModal },
-      { id: 'import', group: 'Dataset', label: 'Impor data publik CSV', hint: 'Upload', icon: 'upload', keywords: 'unggah upload csv data publik', run: openImportModal },
+      { id: 'generate', group: 'Dataset', label: 'Generate data sintetis', hint: 'Seed & anomali', icon: 'sparkles', keywords: 'buat data sintetis demo seed', run: () => { if (state.config.demo_mode === false) { toast('Mode demo nonaktif di server. Generate data dikunci.', 'info', 3600); return; } openGenerateModal(); } },
+      { id: 'import', group: 'Dataset', label: 'Impor data publik CSV', hint: 'Upload', icon: 'upload', keywords: 'unggah upload csv data publik', run: () => { if (state.config.demo_mode === false) { toast('Mode demo nonaktif di server. Impor data dikunci.', 'info', 3600); return; } openImportModal(); } },
+      { id: 'fx-toggle', group: 'Tampilan', label: 'Ubah mode hemat efek kaca', hint: 'Blur & animasi', icon: 'eye', keywords: 'aksesibilitas kontras blur animasi hemat efek', run: toggleFx },
+      { id: 'tour', group: 'Tampilan', label: 'Mulai tur demo 60 detik', hint: 'Panduan', icon: 'play', keywords: 'tur tour panduan demo mulai', run: startTour },
       { id: 'scroll-top', group: 'Tampilan', label: 'Kembali ke atas', hint: 'Atas', icon: 'arrow-up', keywords: 'scroll atas top', run: () => window.scrollTo({ top: 0, behavior: 'smooth' }) },
     ];
   }
@@ -1763,6 +2008,446 @@
   }
 
   /* ------------------------------------------------------------------------
+     Local verification, offline proof, reports, simulator, reviews & tour
+     ------------------------------------------------------------------------ */
+  function proofRecord(rec) {
+    const r = rec || {};
+    return {
+      id: String(r.id || ''), village: String(r.village || ''), district: String(r.district || ''),
+      category: String(r.category || ''), recipient: String(r.recipient || ''), channel: String(r.channel || ''),
+      amount: Number(r.amount) || 0, submitted_at: String(r.submitted_at || ''),
+    };
+  }
+
+  function proofBundleFromVerify(r) {
+    return {
+      type: 'verisaka-proof', version: 1, record_id: r.record_id, status: r.status,
+      record: proofRecord(r.record), prev_chain: r.prev_chain, proof: r.proof || [],
+      anchor_root: r.anchor_root, anchored_at: r.anchored_at,
+      leaf_current: r.current_leaf, leaf_committed: r.committed_leaf,
+      hash_provided: r.hash_provided, hash_matches: r.hash_matches, proof_valid: r.proof_valid,
+      complexity: r.complexity, verification_ms: r.verification_ms, checked_at: r.checked_at,
+    };
+  }
+
+  function proofBundleFromInspector(p) {
+    return {
+      type: 'verisaka-proof', version: 1, record_id: p.record && p.record.id,
+      record: proofRecord(p.record), index: p.index, row_count: p.row_count, canonical: p.canonical,
+      prev_chain: p.prev_chain, proof: p.proof || [], anchor_root: p.anchor_root, anchored_at: p.anchored_at,
+      leaf_current: p.current_leaf, leaf_committed: p.committed_leaf, proof_valid: p.proof_valid,
+    };
+  }
+
+  function downloadBlob(filename, content, mime = 'application/json') {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
+  }
+
+  function downloadJson(filename, data, okMessage = 'File JSON diunduh.') {
+    downloadBlob(filename, typeof data === 'string' ? data : JSON.stringify(data, null, 2), 'application/json');
+    if (okMessage) toast(okMessage, 'success', 3200);
+  }
+
+  function canonicalRecord(rec) {
+    const r = proofRecord(rec);
+    return JSON.stringify({
+      id: r.id, village: r.village, district: r.district, category: r.category,
+      recipient: r.recipient, channel: r.channel, amount: r.amount, submitted_at: r.submitted_at,
+    });
+  }
+
+  async function sha256Hex(text) {
+    if (!(window.crypto && window.crypto.subtle)) throw new Error('Web Crypto tidak tersedia di browser ini.');
+    const buf = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function verifyProofLocally(input) {
+    const t0 = performance.now();
+    const rec = input.record;
+    if (!rec) throw new Error('Proof tidak memuat data record.');
+    const proof = Array.isArray(input.proof) ? input.proof : [];
+    const anchorRoot = String(input.expected_root || input.anchor_root || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(anchorRoot)) throw new Error('Anchor root tidak ada di proof. Isi root 64 karakter dari receipt anchor.');
+    const canonical = canonicalRecord(rec);
+    const recordHash = await sha256Hex(canonical);
+    const prevChain = String(input.prev_chain || (input.index === 0 ? 'GENESIS' : '')).trim();
+    if (!prevChain) throw new Error('Proof tidak memuat prev_chain.');
+    const leaf = await sha256Hex(`${prevChain}|${recordHash}`);
+    let current = leaf;
+    for (const step of proof) {
+      const sibling = String(step.hash || '').trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(sibling)) throw new Error('Hash sibling tidak valid di proof.');
+      current = step.position === 'left' ? await sha256Hex(sibling + current) : await sha256Hex(current + sibling);
+    }
+    return {
+      valid: current === anchorRoot, root: current, leaf, record_hash: recordHash, canonical,
+      ms: performance.now() - t0, steps: proof.length, anchor_root: anchorRoot,
+    };
+  }
+
+  function openOfflineModal(prefill = null) {
+    hideModalError('offlineError');
+    const res = $('#offlineResult');
+    if (res) { res.hidden = true; res.innerHTML = ''; }
+    const ta = $('#offlineJson');
+    if (prefill) ta.value = typeof prefill === 'string' ? prefill : JSON.stringify(prefill, null, 2);
+    openModal('offlineModal');
+  }
+
+  async function runOfflineVerify() {
+    hideModalError('offlineError');
+    const resEl = $('#offlineResult');
+    const btn = $('#offlineVerifyBtn');
+    let parsed;
+    try {
+      parsed = JSON.parse($('#offlineJson').value.trim());
+    } catch (err) {
+      showModalError('offlineError', 'JSON tidak valid. Tempel bukti JSON lengkap dari Inspector atau Verifier.');
+      return;
+    }
+    const expectedRoot = $('#offlineRoot').value.trim().toLowerCase();
+    setBtnLoading(btn, true, `${icon('lock')} Menghitung…`);
+    try {
+      const result = await verifyProofLocally({
+        record: parsed.record, prev_chain: parsed.prev_chain, proof: parsed.proof,
+        anchor_root: parsed.anchor_root, expected_root: expectedRoot || parsed.anchor_root,
+      });
+      resEl.hidden = false;
+      resEl.innerHTML = `
+        <div class="offline-verdict ${result.valid ? 'ok' : 'bad'}">
+          ${icon(result.valid ? 'shield' : 'alert')}
+          <div><strong>${result.valid ? 'VALID' : 'DIMANIPULASI'}</strong><span>${result.valid ? 'Bukti cocok dengan root yang diperiksa.' : 'Proof tidak menghasilkan root yang diperiksa.'}</span></div>
+        </div>
+        <div class="offline-meta">
+          <div><span>Record</span><strong class="mono">${esc(parsed.record_id || (parsed.record && parsed.record.id) || '—')}</strong></div>
+          <div><span>Root hasil hitung</span><code>${esc(result.root)}</code></div>
+          <div><span>Root pembanding</span><code>${esc(result.anchor_root)}</code></div>
+          <div><span>Waktu hitung</span><strong>${fmtMs(result.ms)} ms · ${fmtNum(result.steps)} langkah</strong></div>
+        </div>
+        <div class="exp-note">Dihitung di browser dengan Web Crypto. ${expectedRoot ? 'Pembanding memakai root yang Anda tempel.' : 'Pembanding memakai anchor_root dari file proof; tempel root dari receipt anchor untuk pemeriksaan independen.'}</div>`;
+      toast(result.valid ? 'Proof valid secara lokal.' : 'Proof tidak cocok secara lokal.', result.valid ? 'success' : 'error', 3000);
+    } catch (err) {
+      resEl.hidden = true;
+      showModalError('offlineError', err.message);
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  }
+
+  function copyVerifyLink(recordId) {
+    const url = `${location.origin}${location.pathname}?record=${encodeURIComponent(recordId)}`;
+    copyText(url, 'Tautan verifikasi disalin.');
+  }
+
+  async function downloadAnchorReceipt() {
+    try {
+      const receipt = await api('/api/anchor/receipt');
+      downloadJson(`verisaka_anchor_receipt_${receipt.root.slice(0, 8)}.json`, receipt, 'Receipt anchor diunduh. Simpan di luar server.');
+    } catch (err) {
+      toast(err.message, 'error', 5200);
+    }
+  }
+
+  /* Threshold simulator */
+  function renderSimulator() {
+    const el = $('#simResults');
+    if (!el) return;
+    const s = state.sim;
+    if (s.error) {
+      el.innerHTML = `<div class="notice-box">${icon('alert')}<div><strong>Simulasi gagal.</strong> ${esc(s.error)}</div></div>`;
+      return;
+    }
+    if (!s.data) {
+      el.innerHTML = '<div class="panel-loading"><span class="spinner"></span> Menghitung simulasi ambang…</div>';
+      return;
+    }
+    const d = s.data;
+    const c = d.counts || {};
+    const m = d.metrics;
+    const delta = Number(d.delta_flagged) || 0;
+    const deltaText = delta === 0 ? 'tetap dari ambang 75 / 50' : `${delta > 0 ? '+' : ''}${fmtNum(delta)} record ditandai`;
+    el.innerHTML = `
+      <div class="sim-cards">
+        <div class="sim-card kritis"><span>Kritis <small>skor ≥ ${fmtNum(Math.round(d.critical))}</small></span><strong>${fmtNum(c.Kritis || 0)}</strong><em>${fmtRpShort((d.amounts && d.amounts.Kritis) || 0)}</em></div>
+        <div class="sim-card sedang"><span>Sedang <small>${fmtNum(Math.round(d.medium))}–${fmtNum(Math.round(d.critical) - 1)}</small></span><strong>${fmtNum(c.Sedang || 0)}</strong><em>${fmtRpShort((d.amounts && d.amounts.Sedang) || 0)}</em></div>
+        <div class="sim-card rendah"><span>Rendah <small>&lt; ${fmtNum(Math.round(d.medium))}</small></span><strong>${fmtNum(c.Rendah || 0)}</strong><em>${fmtRpShort((d.amounts && d.amounts.Rendah) || 0)}</em></div>
+      </div>
+      <div class="sim-summary"><span>Ditandai AI: <strong>${fmtNum(d.flagged || 0)} record</strong> (${fmtDec(d.flagged_pct || 0, 1)}%) · ${fmtRpShort(d.flagged_amount || 0)}</span><span class="sim-delta ${delta > 0 ? 'up' : delta < 0 ? 'down' : ''}">${esc(deltaText)}</span></div>
+      <div class="sim-metrics">
+        ${m ? `
+          <div><span>Presisi</span><strong>${fmtDec(m.precision, 2)}</strong></div>
+          <div><span>Recall</span><strong>${fmtDec(m.recall, 2)}</strong></div>
+          <div><span>F1</span><strong>${fmtDec(m.f1, 2)}</strong></div>
+          <div><span>TP / FP / FN</span><strong>${fmtNum(m.tp)} / ${fmtNum(m.fp)} / ${fmtNum(m.fn)}</strong></div>`
+        : `<div class="sim-no-gt">${icon('info')} Presisi dan recall butuh label ground truth dari dataset sintetis. Jumlah temuan tetap dihitung.</div>`}
+      </div>`;
+  }
+
+  async function loadSimulator() {
+    const seq = ++state.sim.seq;
+    state.sim.loading = true;
+    state.sim.error = null;
+    if (!state.sim.data) renderSimulator();
+    try {
+      const params = new URLSearchParams({ critical: String(state.sim.critical), medium: String(state.sim.medium) });
+      const data = await api(`/api/threshold-sim?${params.toString()}`);
+      if (seq !== state.sim.seq) return;
+      state.sim.data = data;
+      state.sim.loading = false;
+      renderSimulator();
+    } catch (err) {
+      if (seq !== state.sim.seq) return;
+      state.sim.loading = false;
+      state.sim.error = err.message;
+      renderSimulator();
+    }
+  }
+
+  function readSimInputs() {
+    const cEl = $('#simCritical');
+    const mEl = $('#simMedium');
+    if (!cEl || !mEl) return;
+    let c = Number(cEl.value);
+    let m = Number(mEl.value);
+    if (!Number.isFinite(c)) c = 75;
+    if (!Number.isFinite(m)) m = 50;
+    if (m >= c) {
+      if (document.activeElement === mEl) c = Math.min(95, m + 1);
+      else m = Math.max(10, c - 1);
+    }
+    state.sim.critical = c;
+    state.sim.medium = m;
+    cEl.value = String(c);
+    mEl.value = String(m);
+    const cv = $('#simCriticalVal');
+    const mv = $('#simMediumVal');
+    if (cv) cv.textContent = String(c);
+    if (mv) mv.textContent = String(m);
+  }
+
+  /* Review workflow */
+  async function saveReview(btn) {
+    const id = btn.dataset.id;
+    const row = btn.closest('.tx-detail-row');
+    if (!row) return;
+    const statusEl = row.querySelector('[data-review-status]');
+    const noteEl = row.querySelector('[data-review-note]');
+    const status = statusEl ? statusEl.value : 'baru';
+    const note = noteEl ? noteEl.value : '';
+    setBtnLoading(btn, true, 'Menyimpan…');
+    try {
+      const res = await api(`/api/reviews/${encodeURIComponent(id)}`, { method: 'PUT', body: { status, note } });
+      setBtnLoading(btn, false);
+      toast(res.message || 'Tindak lanjut disimpan.', 'success', 3000);
+      const item = state.tx.data && state.tx.data.items.find((it) => it.id === id);
+      if (item) {
+        item.review_status = res.review.status;
+        item.review_note = res.review.note;
+      }
+      loadTransactions();
+    } catch (err) {
+      setBtnLoading(btn, false);
+      toast(err.message, 'error', 5200);
+    }
+  }
+
+  /* Shareable audit report */
+  function buildReportHTML(r) {
+    const ds = r.dataset || {};
+    const anchor = r.anchor || {};
+    const integ = r.integrity || {};
+    const audit = r.audit || {};
+    const b = r.benford || {};
+    const f = r.filters || {};
+    const riskCounts = audit.risk_counts || {};
+    const sortLabels = { ledger: 'Urutan ledger', risk: 'Risiko tertinggi', amount: 'Nominal terbesar', recent: 'Terbaru' };
+    const filterBits = [];
+    if (f.risk && f.risk !== 'all') filterBits.push(`Risiko: ${f.risk}`);
+    if (f.category) filterBits.push(`Kategori: ${f.category}`);
+    if (f.review && f.review !== 'all') filterBits.push(`Tindak lanjut: ${REVIEW_LABELS[f.review] || f.review}`);
+    if (f.search) filterBits.push(`Pencarian: “${f.search}”`);
+    filterBits.push(`Urutan: ${sortLabels[f.sort] || f.sort || 'Urutan ledger'}`);
+    const findings = r.findings || [];
+    const findingRows = findings.map((it) => `
+      <tr>
+        <td><strong>${esc(it.id)}</strong><br><span>${esc(it.recipient)}</span><br><span>${esc(it.village)} · ${esc(it.category)}</span></td>
+        <td class="num">${esc(fmtRp(it.amount))}</td>
+        <td>${esc(fmtDateTime(it.submitted_at))} WIB</td>
+        <td><span class="badge ${RISK_KEYS[it.risk_level] || 'rendah'}">${esc(it.risk_level)} · ${fmtDec(it.risk_score, 1)}</span></td>
+        <td>${esc((it.reasons && it.reasons[0]) || '—')}</td>
+        <td>${esc(REVIEW_LABELS[it.review_status || 'baru'] || 'Baru')}${it.review_note ? `<br><span>${esc(it.review_note)}</span>` : ''}</td>
+      </tr>`).join('');
+    const reviewEntries = Object.entries(r.review_summary || {}).map(([k, v]) => `<li>${esc(REVIEW_LABELS[k] || k)}: <strong>${fmtNum(v)}</strong></li>`).join('');
+    const historyRows = (r.anchor_history || []).map((h) => `<tr><td>${esc(fmtUtcToWib(h.anchored_at))}</td><td><code>${esc(h.root)}</code></td><td>${fmtNum(h.row_count || 0)}</td><td>${esc(h.reason || 'Anchor')}</td></tr>`).join('');
+    return `<!DOCTYPE html>
+<html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Laporan Audit VERISAKA — ${esc(ds.name || 'Dataset')}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f2;color:#12261f;font:14px/1.55 "Segoe UI",Arial,sans-serif}main{max-width:1000px;margin:0 auto;padding:36px 28px 60px;background:#fff}h1{font-size:28px;margin:0 0 4px}h2{font-size:18px;margin:30px 0 10px;border-bottom:2px solid #0f5a43;padding-bottom:6px}h3{margin:0 0 6px}p{margin:6px 0}.kicker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#0f7a5a;font-weight:700}.meta{color:#52635c;font-size:12px}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0}.card{border:1px solid #d7e2dc;border-radius:10px;padding:12px;background:#f8fbf9}.card span{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#5d7068}.card strong{font-size:20px;display:block;margin-top:3px}.box{border:1px solid #d7e2dc;border-radius:10px;padding:12px;margin:10px 0;background:#f8fbf9}.box.bad{border-color:#e0a29c;background:#fdf4f3}.box.ok{border-color:#9fd2bd;background:#f2fbf7}.mono,code{font-family:Consolas,monospace;font-size:11px;word-break:break-all}.anchor{font-family:Consolas,monospace;font-size:12px;word-break:break-all;background:#0b2a20;color:#e9f7f1;padding:10px 12px;border-radius:8px}table{width:100%;border-collapse:collapse;font-size:11.5px;margin:10px 0}th,td{border-bottom:1px solid #dce6e0;padding:7px 6px;text-align:left;vertical-align:top}th{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:#577067}.num{text-align:right;white-space:nowrap}.badge{display:inline-block;border-radius:999px;padding:2px 7px;background:#e8f4ee;font-size:10px;font-weight:700}.badge.kritis{background:#fbe4e2;color:#9e2f28}.badge.sedang{background:#fdf0d8;color:#8b5e13}.badge.rendah{background:#e2f4ec;color:#14654d}.columns{display:grid;grid-template-columns:1fr 1fr;gap:16px}ul{margin:6px 0;padding-left:18px}footer{margin-top:32px;color:#6b7c74;font-size:11px;border-top:1px solid #dce6e0;padding-top:10px}@media print{body{background:#fff}main{padding:0;max-width:none}}
+</style></head><body><main>
+<span class="kicker">VERISAKA · Laporan audit publik</span>
+<h1>${esc(ds.name || 'Dataset')}</h1>
+<p class="meta">${esc(ds.source || '—')} · ${esc(ds.period || '—')} · ${esc(ds.region || '—')} · ${fmtNum(ds.size || 0)} transaksi · ${ds.is_synthetic ? 'Data sintetis demo' : 'Data unggahan'}<br>Laporan dibuat ${esc(fmtUtcToWib(r.generated_at))}</p>
+<div class="box ${integ.intact ? 'ok' : 'bad'}"><h3>${integ.intact ? 'Ledger utuh' : 'Tampering terdeteksi'} · ${fmtNum(integ.checked_rows || 0)} record diperiksa</h3><p>${integ.intact ? 'Merkle Root hasil hitung ulang cocok dengan anchor.' : `${fmtNum(integ.mismatch_count || 0)} record berbeda dari versi yang di-anchor.`}</p><div class="anchor">${esc(anchor.root || '—')}</div><p class="meta">Di-anchor ${esc(fmtUtcToWib(anchor.anchored_at))} · ${esc(anchor.label || 'Anchor publik')}</p></div>
+<div class="cards">
+<div class="card"><span>Total penyaluran</span><strong>${esc(fmtRpShort(audit.total_amount || 0))}</strong></div>
+<div class="card"><span>Ditandai AI</span><strong>${fmtNum(audit.flagged || 0)}</strong><span>${fmtDec(audit.flagged_pct || 0, 1)}% dari total</span></div>
+<div class="card"><span>Kritis / Sedang</span><strong>${fmtNum(riskCounts.Kritis || 0)} / ${fmtNum(riskCounts.Sedang || 0)}</strong></div>
+<div class="card"><span>Uji Benford</span><strong>p = ${b.p_value == null ? '—' : fmtP(b.p_value)}</strong><span>${b.conforms ? 'Konform' : 'Menyimpang'}</span></div>
+</div>
+<div class="columns"><div><h2>Komposisi risiko</h2><ul><li>Kritis: <strong>${fmtNum(riskCounts.Kritis || 0)}</strong></li><li>Sedang: <strong>${fmtNum(riskCounts.Sedang || 0)}</strong></li><li>Rendah: <strong>${fmtNum(riskCounts.Rendah || 0)}</strong></li></ul><h2>Tindak lanjut</h2>${reviewEntries ? `<ul>${reviewEntries}</ul>` : '<p class="meta">Belum ada status tindak lanjut yang disimpan.</p>'}</div><div><h2>Filter laporan</h2><p>${esc(filterBits.join(' · '))}</p><p>${fmtNum(r.filtered_total || 0)} record cocok; menampilkan ${fmtNum(findings.length)} temuan teratas.</p><h2>Riwayat anchor</h2><table><thead><tr><th>Waktu</th><th>Root</th><th>Record</th><th>Alasan</th></tr></thead><tbody>${historyRows || '<tr><td colspan="4">Belum ada riwayat.</td></tr>'}</tbody></table></div></div>
+<h2>Temuan teratas</h2>
+${findings.length ? `<table><thead><tr><th>Record</th><th class="num">Nominal</th><th>Waktu</th><th>Risiko</th><th>Alasan utama</th><th>Tindak lanjut</th></tr></thead><tbody>${findingRows}</tbody></table>` : '<p>Tidak ada record yang cocok dengan filter.</p>'}
+<h2>Cara memeriksa ulang</h2>
+<p>Buka Verifier Publik VERISAKA, masukkan ID record, lalu jalankan verifikasi. Anda juga dapat mengunduh receipt anchor dan memverifikasi proof JSON secara luring di browser dengan root tersebut.</p>
+<footer>VERISAKA — Verifiable Integrity System &amp; AI AuditWatch. Prototipe riset; data sintetis untuk demonstrasi. Anchor dan data berada di database demo yang sama; untuk produksi, publikasikan root ke kanal independen.</footer>
+</main></body></html>`;
+  }
+
+  async function downloadAuditReport() {
+    const btn = $('#reportBtn');
+    setBtnLoading(btn, true, `${icon('file')} Menyusun…`);
+    try {
+      const params = new URLSearchParams({
+        risk: state.tx.risk, search: state.tx.search, category: state.tx.category, review: state.tx.review, sort: state.tx.sort,
+      });
+      const r = await api(`/api/report?${params.toString()}`);
+      const html = buildReportHTML(r);
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadBlob(`verisaka_laporan_${stamp}.html`, html, 'text/html;charset=utf-8');
+      toast('Laporan audit diunduh. Buka file HTML untuk membaca atau mencetak.', 'success', 4200);
+    } catch (err) {
+      toast(err.message, 'error', 5500);
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  }
+
+  /* Config, display effects, guided tour */
+  function applyConfig(cfg) {
+    state.config = Object.assign({ demo_mode: true, admin_token_required: false }, cfg || {});
+    const demoOn = state.config.demo_mode !== false;
+    const imp = $('#openImportBtn');
+    const gen = $('#openGenerateBtn');
+    if (imp) { imp.disabled = !demoOn; imp.title = demoOn ? 'Impor CSV' : 'Mode demo nonaktif di server'; }
+    if (gen) { gen.disabled = !demoOn; gen.title = demoOn ? 'Generate Data' : 'Mode demo nonaktif di server'; }
+    const notice = $('#demoNotice');
+    if (!notice) return;
+    if (demoOn) {
+      notice.hidden = true;
+      notice.innerHTML = '';
+    } else {
+      notice.hidden = false;
+      notice.innerHTML = `<span class="demo-notice-icon">${icon('lock')}</span><div><strong>Mode demo nonaktif.</strong> Data dilindungi dari perubahan lewat UI. Aksi tamper, generate, impor, dan reset dikunci di server.${state.config.admin_token_required ? ' Token admin diperlukan untuk aksi tersebut.' : ''}</div>`;
+    }
+  }
+
+  function applyFxSetting(lite, announce = false) {
+    document.documentElement.dataset.fx = lite ? 'lite' : '';
+    try { localStorage.setItem('verisaka_fx', lite ? 'lite' : 'full'); } catch (err) { /* ignore */ }
+    const btn = $('#fxToggleBtn');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(!!lite));
+      btn.classList.toggle('active', !!lite);
+      const label = btn.querySelector('span');
+      if (label) label.textContent = lite ? 'Efek kaca aktifkan' : 'Mode hemat efek';
+    }
+    if (announce) toast(lite ? 'Mode hemat efek aktif: blur dan animasi dimatikan.' : 'Efek kaca dan animasi aktif kembali.', 'info', 3000);
+  }
+
+  function toggleFx() {
+    applyFxSetting(document.documentElement.dataset.fx !== 'lite', true);
+  }
+
+  const TOUR_STEPS = [
+    { tab: 'audit', selector: '#metricGrid', title: 'Ringkasan audit', body: 'Empat metrik utama: total penyaluran, risiko Kritis, record yang perlu ditinjau, dan hasil uji Benford.' },
+    { tab: 'audit', selector: '.simulator-panel', title: 'Simulator ambang risiko', body: 'Geser ambang Kritis dan Sedang. Jumlah temuan, presisi, dan recall langsung berubah tanpa mengubah data.' },
+    { tab: 'audit', selector: '.table-panel', title: 'Tabel, filter, ekspor, laporan', body: 'Cari dan saring transaksi, urutkan, simpan status tindak lanjut, ekspor CSV, atau unduh laporan audit HTML.' },
+    { tab: 'merkle', selector: '#merkleView .status-card', preparer: async () => {
+      if (state.proofLoading) {
+        for (let i = 0; i < 40 && state.proofLoading; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      } else if (!state.proof) {
+        await loadProof();
+      }
+      if (!document.querySelector('#merkleView .status-card')) await new Promise((resolve) => setTimeout(resolve, 150));
+    }, title: 'Merkle Inspector', body: 'Lihat root dan proof path, unduh receipt anchor, lalu coba Simulasi Tampering untuk melihat diagnosis kerusakan.' },
+    { tab: 'verify', selector: '.verify-form', title: 'Verifier publik & lokal', body: 'Verifikasi satu record lewat server, lalu browser menghitung ulang SHA-256 dan proof path. Proof JSON juga bisa diuji luring.' },
+    { tab: 'experiments', selector: '#experimentsView', title: 'Bukti & eksperimen', body: 'Latensi, matriks tamper, ablation AI, dan Benford normal vs manipulasi. Tekan Ukur ulang untuk pengukuran baru.' },
+  ];
+
+  function positionTourSpot() {
+    const layer = $('#tourLayer');
+    const spot = $('#tourSpot');
+    if (!layer || layer.hidden || !state.tour.active) return;
+    const step = TOUR_STEPS[state.tour.index];
+    const el = step ? document.querySelector(step.selector) : null;
+    if (!el) { spot.classList.add('hidden'); return; }
+    const r = el.getBoundingClientRect();
+    const pad = 10;
+    const top = Math.max(8, r.top - pad);
+    const left = Math.max(8, r.left - pad);
+    const right = Math.min(window.innerWidth - 8, r.right + pad);
+    const bottom = Math.min(window.innerHeight - 8, r.bottom + pad);
+    if (right - left < 20 || bottom - top < 20) { spot.classList.add('hidden'); return; }
+    spot.classList.remove('hidden');
+    spot.style.top = `${top}px`;
+    spot.style.left = `${left}px`;
+    spot.style.width = `${right - left}px`;
+    spot.style.height = `${bottom - top}px`;
+  }
+
+  async function showTourStep(i) {
+    if (!state.tour.active) return;
+    if (i < 0 || i >= TOUR_STEPS.length) { endTour(true); return; }
+    state.tour.index = i;
+    const step = TOUR_STEPS[i];
+    $('#tourStep').textContent = `${i + 1} / ${TOUR_STEPS.length}`;
+    $('#tourTitle').textContent = step.title;
+    $('#tourBody').textContent = step.body;
+    $('#tourPrev').disabled = i === 0;
+    $('#tourNext').textContent = i === TOUR_STEPS.length - 1 ? 'Selesai' : 'Lanjut';
+    const layer = $('#tourLayer');
+    layer.hidden = false;
+    document.body.classList.add('tour-open');
+    if (step.tab && state.activeTab !== step.tab) switchTab(step.tab, { keepScroll: true });
+    if (step.preparer) { try { await step.preparer(); } catch (err) { /* ignore */ } }
+    const el = document.querySelector(step.selector);
+    if (el) el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+    requestAnimationFrame(positionTourSpot);
+    clearTimeout(state.tour.timer);
+    state.tour.timer = setTimeout(positionTourSpot, 450);
+    setTimeout(positionTourSpot, 900);
+  }
+
+  function startTour() {
+    closeSidebar();
+    state.tour.active = true;
+    const layer = $('#tourLayer');
+    if (layer) layer.hidden = false;
+    document.body.classList.add('tour-open');
+    showTourStep(0);
+    setTimeout(() => { const btn = $('#tourNext'); if (btn) { try { btn.focus({ preventScroll: true }); } catch (err) { /* ignore */ } } }, 120);
+  }
+
+  function endTour(showToast = false) {
+    state.tour.active = false;
+    clearTimeout(state.tour.timer);
+    const layer = $('#tourLayer');
+    if (layer) layer.hidden = true;
+    document.body.classList.remove('tour-open');
+    if (showToast) toast('Tur demo selesai. Coba fitur lain lewat palet perintah.', 'success', 3200);
+  }
+
+  /* ------------------------------------------------------------------------
      Global event wiring
      ------------------------------------------------------------------------ */
   function bindGlobalEvents() {
@@ -1838,6 +2523,30 @@
     });
     $('#clearFiltersBtn').addEventListener('click', clearTxFilters);
     $('#exportCsvBtn').addEventListener('click', exportAuditCsv);
+    $('#reportBtn').addEventListener('click', downloadAuditReport);
+    $('#reviewFilter').addEventListener('change', (e) => {
+      state.tx.review = e.target.value;
+      state.tx.page = 1;
+      state.tx.expanded = null;
+      loadTransactions();
+    });
+    // Threshold simulator
+    const simDebounced = debounce(() => loadSimulator(), 150);
+    ['#simCritical', '#simMedium'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener('input', () => { readSimInputs(); simDebounced(); });
+    });
+    const simReset = $('#simResetBtn');
+    if (simReset) simReset.addEventListener('click', () => {
+      state.sim.critical = 75;
+      state.sim.medium = 50;
+      const cEl = $('#simCritical');
+      const mEl = $('#simMedium');
+      if (cEl) cEl.value = '75';
+      if (mEl) mEl.value = '50';
+      readSimInputs();
+      loadSimulator();
+    });
     const searchHandler = debounce(() => {
       state.tx.page = 1;
       state.tx.expanded = null;
@@ -1867,6 +2576,7 @@
         if (action === 'open-proof') { openProofById(id); return; }
         if (action === 'verify-record') { openVerifierWithRecord(id, { autoRun: true }); return; }
         if (action === 'copy-id') { copyText(id, 'ID record disalin.'); return; }
+        if (action === 'save-review') { saveReview(actionEl); return; }
       }
       const row = e.target.closest('.tx-row');
       if (row) toggleTxRow(row.dataset.id);
@@ -1904,6 +2614,12 @@
         copyText(bundle, 'Bukti Merkle (JSON) disalin.');
         return;
       }
+      if (action === 'download-proof') {
+        downloadJson(`verisaka_proof_${p.record.id}.json`, proofBundleFromInspector(p), 'Bukti Merkle (JSON) diunduh.');
+        return;
+      }
+      if (action === 'offline-verify') { openOfflineModal(proofBundleFromInspector(p)); return; }
+      if (action === 'download-receipt') { downloadAnchorReceipt(); return; }
       if (action === 'verify-proof') { openVerifierWithRecord(p.record.id, { autoRun: true }); return; }
     });
     merkle.addEventListener('change', (e) => {
@@ -1920,6 +2636,10 @@
 
     // Verifier Publik
     $('#verifySubmit').addEventListener('click', runVerify);
+    const verifyOfflineBtn = $('#verifyOfflineBtn');
+    if (verifyOfflineBtn) verifyOfflineBtn.addEventListener('click', () => {
+      openOfflineModal(state.verify.result ? proofBundleFromVerify(state.verify.result) : null);
+    });
     $('#verifyAutofillHash').addEventListener('click', () => autofillVerifyHash(true));
     $('#verifyPickSample').addEventListener('click', pickVerifySample);
     $('#verifyClearHistory').addEventListener('click', () => {
@@ -1941,9 +2661,15 @@
       const act = e.target.closest('[data-vaction]');
       if (!act) return;
       const action = act.dataset.vaction;
+      const r = state.verify.result;
       if (action === 'copy') copyText(act.dataset.copy || '', 'Hash disalin.');
       else if (action === 'copy-proof') copyText(window.__verisakaProofBundle || '', 'Bukti verifikasi (JSON) disalin.');
-      else if (action === 'open-inspector' && state.verify.result) openProofById(state.verify.result.record_id);
+      else if (action === 'download-bundle') {
+        if (window.__verisakaProofBundleObj) downloadJson(`verisaka_bukti_${(r && r.record_id) || 'record'}.json`, window.__verisakaProofBundleObj, 'Bukti verifikasi (JSON) diunduh.');
+      }
+      else if (action === 'offline-verify') { if (window.__verisakaProofBundleObj) openOfflineModal(window.__verisakaProofBundleObj); }
+      else if (action === 'copy-link' && r) copyVerifyLink(r.record_id);
+      else if (action === 'open-inspector' && r) openProofById(r.record_id);
     });
 
     // Experiments
@@ -1954,6 +2680,29 @@
       else if (act.dataset.expAction === 'retry-latency') loadLatency();
       else if (act.dataset.expAction === 'rerun-latency') loadLatency(true);
     });
+
+    // Guided tour, display effects, offline verify
+    const tourBtn = $('#tourStartBtn');
+    if (tourBtn) tourBtn.addEventListener('click', startTour);
+    const tourNext = $('#tourNext');
+    if (tourNext) tourNext.addEventListener('click', () => {
+      if (state.tour.index >= TOUR_STEPS.length - 1) endTour(true);
+      else showTourStep(state.tour.index + 1);
+    });
+    const tourPrev = $('#tourPrev');
+    if (tourPrev) tourPrev.addEventListener('click', () => showTourStep(state.tour.index - 1));
+    ['#tourSkip', '#tourClose'].forEach((sel) => { const el = $(sel); if (el) el.addEventListener('click', () => endTour()); });
+    const fxBtn = $('#fxToggleBtn');
+    if (fxBtn) fxBtn.addEventListener('click', toggleFx);
+    const offlineBtn = $('#offlineVerifyBtn');
+    if (offlineBtn) offlineBtn.addEventListener('click', runOfflineVerify);
+    window.addEventListener('resize', () => { if (state.tour.active) positionTourSpot(); });
+    let tourRaf = false;
+    window.addEventListener('scroll', () => {
+      if (!state.tour.active || tourRaf) return;
+      tourRaf = true;
+      requestAnimationFrame(() => { tourRaf = false; positionTourSpot(); });
+    }, { passive: true });
   }
 
   function bindModalEvents() {
@@ -1970,6 +2719,14 @@
     ['dragleave', 'drop'].forEach((evt) => dropzone.addEventListener(evt, (e) => { e.preventDefault(); e.stopPropagation(); dropzone.classList.remove('dragover'); }));
     dropzone.addEventListener('drop', (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) handleImportFile(f); });
     $('#importSubmit').addEventListener('click', submitImport);
+    const importPreviewEl = $('#importPreview');
+    if (importPreviewEl) importPreviewEl.addEventListener('change', (e) => {
+      const sel = e.target.closest('select[data-map-field]');
+      if (!sel) return;
+      hideModalError('importError');
+      $('#importSubmit').disabled = true;
+      refreshImportPreview(currentImportMapping());
+    });
 
     // Generate modal
     $('#genRate').addEventListener('input', (e) => { $('#genRateValue').textContent = `${e.target.value}%`; });
@@ -1996,6 +2753,7 @@
       if (e.key !== 'Escape') return;
       const open = $$('.modal-backdrop').filter((m) => !m.hidden);
       if (open.length) closeModal(open[open.length - 1].id);
+      else if (state.tour.active) endTour();
       else closeSidebar();
     });
   }
@@ -2011,6 +2769,10 @@
   }
 
   async function init() {
+    let savedFx = null;
+    try { savedFx = localStorage.getItem('verisaka_fx'); } catch (err) { /* ignore */ }
+    const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    applyFxSetting(savedFx === 'lite' || (savedFx === null && reduceMotion), false);
     bindGlobalEvents();
     bindModalEvents();
     bindChartTooltip();
@@ -2022,12 +2784,19 @@
     const hashTab = (location.hash || '').replace('#', '');
     const initial = TABS[hashTab] ? hashTab : 'audit';
     try {
-      const ov = await api('/api/overview');
+      const [cfg, ov] = await Promise.all([
+        api('/api/config').catch(() => null),
+        api('/api/overview'),
+      ]);
+      applyConfig(cfg || { demo_mode: true });
       applyOverview(ov);
       switchTab(initial, { initial: true, skipLoad: true });
       if (initial === 'audit') loadTransactions();
       else if (initial === 'merkle') loadProof();
       else if (initial === 'experiments') loadExperiments();
+      loadSimulator();
+      const recordParam = new URLSearchParams(location.search).get('record');
+      if (recordParam) await openVerifierWithRecord(recordParam, { autoRun: true });
     } catch (err) {
       renderFatal(err);
     }

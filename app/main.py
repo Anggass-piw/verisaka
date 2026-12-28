@@ -3,21 +3,29 @@ from __future__ import annotations
 
 import csv
 import io
+import os
+import threading
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from .csv_import import TEMPLATE_CSV, parse_csv
+from .csv_import import TEMPLATE_CSV, parse_csv, preview_csv
 from .data_gen import DEFAULT_INJECTION_RATE, DEFAULT_SEED, DEFAULT_SIZE, PROGRAM
 from .experiments import experiments_summary, latency_experiment
 from .ledger import (
+    REVIEW_LABELS,
+    diagnose_damage,
     export_transactions,
     generate_and_store,
+    get_anchor_receipt,
     get_overview,
     get_proof,
     get_proof_neighbors,
@@ -26,6 +34,8 @@ from .ledger import (
     list_transactions,
     make_dataset_meta,
     reset_dataset,
+    set_review,
+    simulate_threshold,
     tamper_record,
     verify_record,
 )
@@ -44,11 +54,42 @@ async def lifespan(_: FastAPI):
 api = FastAPI(
     title="VERISAKA API",
     description="Verifiable Integrity System & AI AuditWatch — Merkle Tree, hash-chain, dan AI Anomaly Watchdog untuk data publik.",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
     docs_url="/api/docs",
     redoc_url=None,
 )
+
+_RATE_BUCKETS: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+_RATE_LOCK = threading.Lock()
+
+
+def _demo_mode_enabled() -> bool:
+    return os.environ.get("VERISAKA_DEMO_MODE", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _require_demo(request: Request, bucket: str) -> None:
+    """Gate destructive demo endpoints and apply a light per-IP rate limit."""
+    if not _demo_mode_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Mode demo dinonaktifkan di server ini. Set VERISAKA_DEMO_MODE=1 untuk mengaktifkan aksi ubah data.",
+        )
+    admin_token = os.environ.get("VERISAKA_ADMIN_TOKEN", "").strip()
+    if admin_token:
+        supplied = (request.headers.get("x-admin-token") or "").strip()
+        if supplied != admin_token:
+            raise HTTPException(status_code=403, detail="Token admin diperlukan untuk aksi ini.")
+    client = request.client.host if request.client else "unknown"
+    key = (client, bucket)
+    now = time.time()
+    with _RATE_LOCK:
+        q = _RATE_BUCKETS[key]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= 30:
+            raise HTTPException(status_code=429, detail="Terlalu banyak permintaan. Coba lagi sebentar.")
+        q.append(now)
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +105,17 @@ class GenerateRequest(BaseModel):
 class UploadRequest(BaseModel):
     filename: str = "dataset.csv"
     csv_text: str
+    mapping: dict[str, Any] | None = None
+
+
+class ImportPreviewRequest(BaseModel):
+    csv_text: str
+    mapping: dict[str, Any] | None = None
+
+
+class ReviewRequest(BaseModel):
+    status: str = "baru"
+    note: str = ""
 
 
 class VerifyRequest(BaseModel):
@@ -117,7 +169,27 @@ def favicon() -> Response:
 
 @api.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "service": "VERISAKA", "version": "1.0.0"}
+    return {"status": "ok", "service": "VERISAKA", "version": "1.1.0"}
+
+
+@api.get("/api/config")
+def config() -> dict[str, Any]:
+    return {
+        "version": "1.1.0",
+        "demo_mode": _demo_mode_enabled(),
+        "admin_token_required": bool(os.environ.get("VERISAKA_ADMIN_TOKEN", "").strip()),
+        "features": {
+            "local_verify": True,
+            "offline_proof": True,
+            "anchor_receipt": True,
+            "threshold_simulator": True,
+            "review_workflow": True,
+            "audit_report": True,
+            "damage_diagnosis": True,
+            "csv_mapping_preview": True,
+            "guided_tour": True,
+        },
+    }
 
 
 @api.get("/api/overview")
@@ -133,7 +205,8 @@ def overview() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @api.post("/api/dataset/generate")
-def dataset_generate(payload: GenerateRequest) -> dict[str, Any]:
+def dataset_generate(payload: GenerateRequest, request: Request) -> dict[str, Any]:
+    _require_demo(request, "dataset-generate")
     try:
         result = generate_and_store(payload.size, payload.seed, payload.injection_rate)
     except ValueError as exc:
@@ -150,9 +223,10 @@ def dataset_generate(payload: GenerateRequest) -> dict[str, Any]:
 
 
 @api.post("/api/dataset/upload")
-def dataset_upload(payload: UploadRequest) -> dict[str, Any]:
+def dataset_upload(payload: UploadRequest, request: Request) -> dict[str, Any]:
+    _require_demo(request, "dataset-upload")
     try:
-        rows = parse_csv(payload.csv_text)
+        rows = parse_csv(payload.csv_text, payload.mapping)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     filename = Path(payload.filename or "dataset.csv").name
@@ -169,7 +243,7 @@ def dataset_upload(payload: UploadRequest) -> dict[str, Any]:
         description="Dataset publik yang diunggah pengguna. Tidak memiliki label ground truth.",
     )
     try:
-        result = ingest_rows(rows, meta, save_snapshot=True)
+        result = ingest_rows(rows, meta, save_snapshot=True, anchor_reason="Impor CSV")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
@@ -179,8 +253,17 @@ def dataset_upload(payload: UploadRequest) -> dict[str, Any]:
     }
 
 
+@api.post("/api/import/preview")
+def import_preview(payload: ImportPreviewRequest) -> dict[str, Any]:
+    try:
+        return preview_csv(payload.csv_text, payload.mapping)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @api.post("/api/dataset/reset")
-def dataset_reset() -> dict[str, Any]:
+def dataset_reset(request: Request) -> dict[str, Any]:
+    _require_demo(request, "dataset-reset")
     try:
         result = reset_dataset()
     except ValueError as exc:
@@ -199,21 +282,23 @@ def transactions_export(
     risk: str = Query("all"),
     search: str = Query(""),
     category: str = Query(""),
+    review: str = Query("all"),
     sort: str = Query("ledger"),
 ) -> Response:
-    rows, truncated = export_transactions(risk=risk, search=search, category=category, sort=sort)
+    rows, truncated = export_transactions(risk=risk, search=search, category=category, review=review, sort=sort)
     buf = io.StringIO()
     buf.write("\ufeff")
     writer = csv.writer(buf)
     writer.writerow([
         "id", "desa", "kecamatan", "kategori", "penerima", "metode", "nominal",
-        "waktu_input", "risiko", "skor_risiko", "alasan",
+        "waktu_input", "risiko", "skor_risiko", "alasan", "tindak_lanjut", "catatan_tindak_lanjut",
     ])
     for row in rows:
         writer.writerow([
             row["id"], row["village"], row["district"], row["category"], row["recipient"],
             row["channel"], row["amount"], row["submitted_at"], row["risk_level"],
             row["risk_score"], " | ".join(row["reasons"]),
+            REVIEW_LABELS.get(row.get("review_status"), "Baru"), row.get("review_note", ""),
         ])
     headers = {"Content-Disposition": 'attachment; filename="verisaka_audit.csv"'}
     if truncated:
@@ -241,6 +326,7 @@ def transactions(
     risk: str = Query("all"),
     search: str = Query(""),
     category: str = Query(""),
+    review: str = Query("all"),
     sort: str = Query("ledger"),
 ) -> dict[str, Any]:
     return list_transactions(
@@ -249,6 +335,7 @@ def transactions(
         risk=risk,
         search=search,
         category=category,
+        review=review,
         sort=sort,
     )
 
@@ -272,8 +359,73 @@ def ledger_proof(
     return payload
 
 
+@api.get("/api/ledger/diagnose")
+def ledger_diagnose() -> dict[str, Any]:
+    return diagnose_damage()
+
+
+@api.get("/api/anchor/receipt")
+def anchor_receipt() -> dict[str, Any]:
+    try:
+        return get_anchor_receipt()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@api.put("/api/reviews/{record_id}")
+def review_update(record_id: str, payload: ReviewRequest) -> dict[str, Any]:
+    try:
+        review = set_review(record_id, payload.status, payload.note)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Record tidak ditemukan: {exc.args[0]}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"message": f"Tindak lanjut {record_id} disimpan.", "review": review}
+
+
+@api.get("/api/threshold-sim")
+def threshold_sim(
+    critical: float = Query(75.0, ge=0.0, le=100.0),
+    medium: float = Query(50.0, ge=0.0, le=100.0),
+) -> dict[str, Any]:
+    try:
+        return simulate_threshold(critical=critical, medium=medium)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@api.get("/api/report")
+def audit_report(
+    risk: str = Query("all"),
+    search: str = Query(""),
+    category: str = Query(""),
+    review: str = Query("all"),
+    sort: str = Query("ledger"),
+) -> dict[str, Any]:
+    ov = get_overview()
+    listing = list_transactions(
+        page=1, page_size=20, risk=risk, search=search, category=category, review=review, sort=sort,
+    )
+    generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return {
+        "generated_at": generated_at,
+        "dataset": ov.get("dataset"),
+        "anchor": ov.get("anchor"),
+        "integrity": ov.get("integrity"),
+        "audit": ov.get("audit"),
+        "risk_breakdown": ov.get("risk_breakdown"),
+        "benford": ov.get("benford"),
+        "review_summary": ov.get("review_summary", {}),
+        "anchor_history": (ov.get("anchor_history") or [])[:5],
+        "filters": {"risk": risk, "search": search, "category": category, "review": review, "sort": sort},
+        "filtered_total": listing["total"],
+        "findings": listing["items"],
+    }
+
+
 @api.post("/api/ledger/tamper")
-def ledger_tamper(payload: TamperRequest) -> dict[str, Any]:
+def ledger_tamper(payload: TamperRequest, request: Request) -> dict[str, Any]:
+    _require_demo(request, "ledger-tamper")
     try:
         result = tamper_record(record_id=payload.record_id, mode=payload.mode, index=payload.index)
     except KeyError as exc:

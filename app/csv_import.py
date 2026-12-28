@@ -21,27 +21,23 @@ HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "submitted_at": ("submitted_at", "waktu", "tanggal", "timestamp", "tgl", "waktu_input", "tanggal_input"),
 }
 REQUIRED = ("village", "category", "recipient", "amount", "submitted_at")
+FIELD_LABELS: dict[str, str] = {
+    "id": "ID record",
+    "village": "Desa",
+    "district": "Kecamatan",
+    "category": "Kategori",
+    "recipient": "Penerima",
+    "channel": "Metode",
+    "amount": "Nominal",
+    "submitted_at": "Waktu input",
+}
+FIELD_ORDER = ("id", "village", "district", "category", "recipient", "channel", "amount", "submitted_at")
 
 
 def _norm_header(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(text).strip().lower()).strip("_")
 
 
-def _map_headers(raw_headers: list[str]) -> dict[str, int]:
-    mapping: dict[str, int] = {}
-    normalized = [_norm_header(h) for h in raw_headers]
-    for field, aliases in HEADER_ALIASES.items():
-        for alias in aliases:
-            if alias in normalized:
-                mapping[field] = normalized.index(alias)
-                break
-    missing = [f for f in REQUIRED if f not in mapping]
-    if missing:
-        raise ValueError(
-            "Kolom wajib tidak ditemukan: " + ", ".join(missing) + ". "
-            "Gunakan header: id, desa, kecamatan, kategori, penerima, metode, nominal, waktu."
-        )
-    return mapping
 
 
 def parse_amount(raw: Any) -> int:
@@ -104,7 +100,7 @@ def parse_timestamp(raw: Any) -> str:
     raise ValueError(f"format waktu tidak dikenali: {raw!r} (gunakan YYYY-MM-DD HH:MM:SS)")
 
 
-def parse_csv(text: str) -> list[dict[str, Any]]:
+def _read_table(text: str) -> tuple[list[str], list[list[str]], str]:
     if not text or not text.strip():
         raise ValueError("File CSV kosong.")
     if len(text.encode("utf-8", errors="ignore")) > MAX_CSV_BYTES:
@@ -120,18 +116,86 @@ def parse_csv(text: str) -> list[dict[str, Any]]:
     all_rows = [row for row in reader if any(str(cell).strip() for cell in row)]
     if len(all_rows) < 2:
         raise ValueError("CSV harus berisi header dan minimal satu baris data.")
-    header = all_rows[0]
-    mapping = _map_headers(header)
+    header = [str(h).strip() for h in all_rows[0]]
     data_rows = all_rows[1:]
     if len(data_rows) > MAX_ROWS:
         raise ValueError(f"Jumlah baris melebihi batas {MAX_ROWS:,} baris.".replace(",", "."))
+    return header, data_rows, delimiter
 
+
+def _suggest_mapping(header: list[str]) -> dict[str, int]:
+    mapping: dict[str, int] = {}
+    normalized = [_norm_header(h) for h in header]
+    for field in FIELD_ORDER:
+        for alias in HEADER_ALIASES.get(field, ()):
+            if alias in normalized:
+                mapping[field] = normalized.index(alias)
+                break
+    return mapping
+
+
+def _resolve_mapping(
+    header: list[str],
+    mapping: dict[str, Any] | None = None,
+    *,
+    require: bool = True,
+) -> tuple[dict[str, int], list[str]]:
+    normalized = [_norm_header(h) for h in header]
+    result: dict[str, int] = {}
+    if mapping is None:
+        result = _suggest_mapping(header)
+    else:
+        for field in FIELD_ORDER:
+            raw = mapping.get(field)
+            if raw in (None, ""):
+                continue
+            idx: int | None = None
+            if isinstance(raw, bool):
+                idx = None
+            elif isinstance(raw, int):
+                idx = raw
+            elif isinstance(raw, str):
+                text = raw.strip()
+                if text in header:
+                    idx = header.index(text)
+                elif text.isdigit():
+                    idx = int(text)
+                elif _norm_header(text) in normalized:
+                    idx = normalized.index(_norm_header(text))
+                else:
+                    raise ValueError(f"Kolom untuk {FIELD_LABELS.get(field, field)} tidak ditemukan: {text}")
+            if idx is None or idx < 0 or idx >= len(header):
+                raise ValueError(f"Kolom untuk {FIELD_LABELS.get(field, field)} tidak valid.")
+            result[field] = idx
+    used: dict[int, str] = {}
+    for field, idx in result.items():
+        if idx in used:
+            raise ValueError(
+                f"Kolom '{header[idx]}' dipakai untuk {FIELD_LABELS.get(used[idx], used[idx])} "
+                f"dan {FIELD_LABELS.get(field, field)}."
+            )
+        used[idx] = field
+    missing = [FIELD_LABELS[f] for f in REQUIRED if f not in result]
+    if require and missing:
+        raise ValueError(
+            "Kolom wajib belum dipetakan: " + ", ".join(missing) + ". "
+            "Petakan kolom wajib atau gunakan header: id, desa, kecamatan, kategori, penerima, metode, nominal, waktu."
+        )
+    return result, missing
+
+
+def _parse_rows(
+    header: list[str],
+    data_rows: list[list[str]],
+    mapping_idx: dict[str, int],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     rows: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
     used_ids: set[str] = set()
     auto_counter = 0
 
     def cell(row: list[str], field: str) -> str:
-        idx = mapping.get(field)
+        idx = mapping_idx.get(field)
         if idx is None or idx >= len(row):
             return ""
         return str(row[idx]).strip()
@@ -144,13 +208,13 @@ def parse_csv(text: str) -> list[dict[str, Any]]:
             if not rid:
                 auto_counter += 1
                 while True:
-                    rid = f"UP-2026-{auto_counter:06d}"
-                    if rid not in used_ids:
+                    candidate = f"UP-2026-{auto_counter:06d}"
+                    if candidate not in used_ids:
+                        rid = candidate
                         break
                     auto_counter += 1
             if rid in used_ids:
                 raise ValueError(f"ID ganda: {rid}")
-            used_ids.add(rid)
             amount = parse_amount(cell(row, "amount"))
             submitted_at = parse_timestamp(cell(row, "submitted_at"))
             village = cell(row, "village") or "-"
@@ -170,11 +234,58 @@ def parse_csv(text: str) -> list[dict[str, Any]]:
                 "is_injected": 0,
                 "anomaly_type": "",
             })
+            used_ids.add(rid[:64])
         except ValueError as exc:
-            raise ValueError(f"Baris {line_no}: {exc}") from exc
+            errors.append({"line": line_no, "message": str(exc)})
+    return rows, errors
+
+
+def parse_csv(text: str, mapping: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    header, data_rows, _ = _read_table(text)
+    mapping_idx, _ = _resolve_mapping(header, mapping, require=True)
+    rows, errors = _parse_rows(header, data_rows, mapping_idx)
+    if errors:
+        first = errors[0]
+        raise ValueError(f"Baris {first['line']}: {first['message']}")
     if not rows:
         raise ValueError("Tidak ada baris data yang valid.")
     return rows
+
+
+def preview_csv(text: str, mapping: dict[str, Any] | None = None, *, limit: int = 5) -> dict[str, Any]:
+    header, data_rows, delimiter = _read_table(text)
+    mapping_idx, missing = _resolve_mapping(header, mapping, require=False)
+    rows: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    if not missing:
+        parsed, all_errors = _parse_rows(header, data_rows, mapping_idx)
+        rows = parsed
+        errors = all_errors
+    columns = []
+    for field in FIELD_ORDER:
+        idx = mapping_idx.get(field)
+        columns.append({
+            "field": field,
+            "label": FIELD_LABELS[field],
+            "required": field in REQUIRED,
+            "index": idx if idx is not None else None,
+            "header": header[idx] if idx is not None and idx < len(header) else None,
+        })
+    return {
+        "headers": header,
+        "header_options": [{"index": i, "label": h or f"Kolom {i + 1}"} for i, h in enumerate(header)],
+        "delimiter": delimiter,
+        "total_rows": len(data_rows),
+        "valid_count": len(rows),
+        "error_count": len(errors),
+        "errors": errors[:30],
+        "columns": columns,
+        "required": list(REQUIRED),
+        "field_labels": FIELD_LABELS,
+        "missing_required": missing,
+        "sample": rows[:limit],
+        "valid": bool(not missing and not errors and rows),
+    }
 
 
 TEMPLATE_CSV = """id,desa,kecamatan,kategori,penerima,metode,nominal,waktu
